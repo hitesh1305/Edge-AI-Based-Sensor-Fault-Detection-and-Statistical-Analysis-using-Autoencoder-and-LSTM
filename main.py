@@ -407,6 +407,16 @@ def main():
         if column.startswith("sensor_")
     ]
 
+    feature_columns = [
+        column
+        for column in train_df.columns
+        if column not in {
+            "engine_id", "cycle", "RUL",
+            "max_z_score", "zscore_flag"
+        }
+    ]
+
+
     # --------------------------
     # Training
     # --------------------------
@@ -424,6 +434,7 @@ def main():
         wavelet_train_extractor.extract,
         X_train,
         sensor_columns,
+        feature_columns=feature_columns,
         split_name="train"
     )
 
@@ -444,6 +455,7 @@ def main():
         wavelet_validation_extractor.extract,
         X_validation,
         sensor_columns,
+        feature_columns=feature_columns,
         split_name="validation"
     )
 
@@ -464,6 +476,7 @@ def main():
         wavelet_test_extractor.extract,
         X_test,
         sensor_columns,
+        feature_columns=feature_columns,
         split_name="test"
     )
 
@@ -1059,6 +1072,28 @@ def main():
             "test"
         )
     )
+        # EXPORT FUSION CONFIGURATION
+    import json
+
+    fusion_config = {
+        "isolation_weight": fault_fusion.isolation_weight,
+        "autoencoder_weight": fault_fusion.autoencoder_weight,
+        "isolation_low": fault_fusion.isolation_low,
+        "isolation_high": fault_fusion.isolation_high,
+        "autoencoder_low": fault_fusion.autoencoder_low,
+        "autoencoder_high": fault_fusion.autoencoder_high,
+        "threshold": fault_fusion.threshold,
+        "calibration_low_percentile": fault_fusion.calibration_low,
+        "calibration_high_percentile": fault_fusion.calibration_high
+    }
+
+    output_path = Path("deployment_package/fusion_config.json")
+    output_path.parent.mkdir(parents=True, exist_ok=True)
+
+    with open(output_path, "w") as f:
+        json.dump(fusion_config, f, indent=4)
+
+    print("Fusion configuration exported successfully.")
 
     # --------------------------------------------------------
     # Save validation fusion scores

@@ -203,7 +203,8 @@ class WaveletFeatureExtractor:
         self,
         X,
         sensor_columns,
-        split_name="dataset"
+        split_name="dataset",
+        feature_columns=None
     ):
 
         print("\n" + "=" * 70)
@@ -237,6 +238,16 @@ class WaveletFeatureExtractor:
 
         total_windows = len(X)
 
+        if feature_columns is None:
+            raise ValueError("feature_columns must be provided")
+
+        if len(feature_columns) != X.shape[2]:
+            raise ValueError(
+                f"Feature count mismatch: {len(feature_columns)} "
+                f"columns supplied for {X.shape[2]} window features"
+            )
+
+
         # --------------------------------------------------
         # Process every window independently
         # --------------------------------------------------
@@ -247,14 +258,13 @@ class WaveletFeatureExtractor:
                 "window_id": window_index
             }
 
-            for sensor_index, sensor in enumerate(
-                sensor_columns
-            ):
+            for sensor in sensor_columns:
 
-                signal = window[
-                    :,
-                    sensor_index
-                ]
+                if sensor not in feature_columns:
+                    raise ValueError(f'Missing sensor: {sensor}')
+
+                sensor_index = feature_columns.index(sensor)
+                signal = window[:, sensor_index]
 
                 sensor_features = (
                     self._extract_sensor_features(

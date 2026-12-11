@@ -1,0 +1,11 @@
+{
+    "isolation_weight": 0.5,
+    "autoencoder_weight": 0.5,
+    "isolation_low": -0.12150395777718812,
+    "isolation_high": 0.10559097048771145,
+    "autoencoder_low": 0.00828982125967741,
+    "autoencoder_high": 0.4951715350150999,
+    "threshold": 0.24847150911944327,
+    "calibration_low_percentile": 1.0,
+    "calibration_high_percentile": 99.0
+}

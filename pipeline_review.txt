@@ -1,0 +1,7499 @@
+EXISTING PIPELINE SOURCE REVIEW
+
+
+========================================
+FILE: main.py
+========================================
+
+"""
+Edge AI Fault Detection + RUL Prediction
+NASA C-MAPSS
+
+Clean pipeline runner.
+
+Pipeline:
+1. Data loading
+2. EDA
+3. Preprocessing + RUL
+4. Engine-wise split
+5. Normalization
+6. Noise filtering
+7. Z-score detection
+8. Kalman filtering
+9. Sliding windows
+10. Wavelet features
+11. Isolation Forest
+12. Dense Autoencoder
+13. Fault-score fusion
+14. LSTM RUL prediction
+15. Final results
+"""
+
+import os
+import io
+import contextlib
+
+# Keep TensorFlow messages quiet
+os.environ["TF_CPP_MIN_LOG_LEVEL"] = "2"
+
+import matplotlib
+matplotlib.use("Agg")
+
+import numpy as np
+import pandas as pd
+
+from sklearn.metrics import roc_auc_score
+
+
+# ============================================================
+# PROJECT IMPORTS
+# ============================================================
+
+from configs.config import (
+    TRAIN_FILE,
+    TEST_FILE,
+    RUL_FILE,
+    WINDOW_SIZE,
+)
+
+from src.data.loader import CMAPSSLoader
+from src.data.preprocessing import Preprocessor
+from src.data.normalizer import DataNormalizer
+from src.data.splitter import EngineWiseSplitter
+
+from src.visualization.eda_visualizer import EDAVisualizer
+
+from src.signal_processing.noise_filter import NoiseFilter
+from src.signal_processing.kalman_filter import KalmanFilterEstimator
+
+from src.statistics.zscore_detector import ZScoreDetector
+
+from src.features.windowing import WindowGenerator
+from src.features.wavelet_features import WaveletFeatureExtractor
+
+from src.models.isolation_forest import IsolationForestDetector
+from src.models.autoencoder import AutoencoderDetector
+from src.models.fault_fusion import FaultScoreFusion
+from src.models.lstm_predictor import LSTMPredictor
+
+
+# ============================================================
+# OUTPUT HELPERS
+# ============================================================
+
+def quiet_call(func, *args, **kwargs):
+    """
+    Run an existing project method without displaying
+    its internal terminal output.
+
+    Exceptions are NOT hidden.
+    """
+    with contextlib.redirect_stdout(io.StringIO()):
+        return func(*args, **kwargs)
+
+
+def step(number, text):
+    print(f"[{number:02}] {text}")
+
+
+# ============================================================
+# MAIN
+# ============================================================
+
+def main():
+
+    print()
+    print("Edge AI Fault Detection")
+    print("NASA C-MAPSS | fault detection + RUL prediction")
+    print()
+
+    # ========================================================
+    # 1. LOAD DATA
+    # ========================================================
+
+    step(1, "Loading data...")
+
+    loader = CMAPSSLoader(
+        TRAIN_FILE,
+        TEST_FILE,
+        RUL_FILE
+    )
+
+    train = quiet_call(
+        loader.load_train
+    )
+
+    print(
+        f"     {len(train):,} rows loaded"
+    )
+
+    # ========================================================
+    # 2. EDA
+    # ========================================================
+
+    step(2, "Running EDA...")
+
+    visualizer = EDAVisualizer(train)
+
+    quiet_call(
+        visualizer.engine_life_distribution
+    )
+
+    quiet_call(
+        visualizer.sensor_variance
+    )
+
+    quiet_call(
+        visualizer.correlation_heatmap
+    )
+
+    print("     plots saved")
+
+    # ========================================================
+    # 3. PREPROCESSING + RUL
+    # ========================================================
+
+    step(3, "Preprocessing + RUL...")
+
+    preprocessor = Preprocessor()
+
+    train = quiet_call(
+        preprocessor.remove_constant_features,
+        train
+    )
+
+    train = quiet_call(
+        preprocessor.add_rul,
+        train
+    )
+
+    print(
+        f"     {train.shape[0]:,} rows | "
+        f"RUL 0-{int(train['RUL'].max())}"
+    )
+
+    # ========================================================
+    # 4. ENGINE-WISE SPLIT
+    # ========================================================
+
+    step(4, "Engine-wise split...")
+
+    splitter = EngineWiseSplitter(
+        train_ratio=0.70,
+        validation_ratio=0.15,
+        test_ratio=0.15,
+        random_state=42
+    )
+
+    (
+        train_df,
+        validation_df,
+        test_df
+    ) = quiet_call(
+        splitter.split,
+        train
+    )
+
+    print(
+        f"     engines: "
+        f"{train_df.engine_id.nunique()} / "
+        f"{validation_df.engine_id.nunique()} / "
+        f"{test_df.engine_id.nunique()}"
+    )
+
+    # ========================================================
+    # 5. NORMALIZATION
+    # ========================================================
+
+    step(5, "Normalizing features...")
+
+    normalizer = DataNormalizer()
+
+    # Fit ONLY on training data
+    quiet_call(
+        normalizer.fit,
+        train_df
+    )
+
+    train_df = quiet_call(
+        normalizer.transform,
+        train_df
+    )
+
+    validation_df = quiet_call(
+        normalizer.transform,
+        validation_df
+    )
+
+    test_df = quiet_call(
+        normalizer.transform,
+        test_df
+    )
+
+    quiet_call(
+        normalizer.save,
+        "output/models/scaler.pkl"
+    )
+
+    print(
+        "     scaler fitted on training data"
+    )
+
+    # ========================================================
+    # 6. NOISE FILTERING
+    # ========================================================
+
+    step(6, "Filtering sensor noise...")
+
+    noise_filter = NoiseFilter()
+
+    train_df = quiet_call(
+        noise_filter.apply,
+        train_df
+    )
+
+    validation_df = quiet_call(
+        noise_filter.apply,
+        validation_df
+    )
+
+    test_df = quiet_call(
+        noise_filter.apply,
+        test_df
+    )
+
+    print(
+        "     train / validation / test done"
+    )
+
+    # ========================================================
+    # 7. Z-SCORE ANALYSIS
+    # ========================================================
+
+    step(7, "Z-score analysis...")
+
+    z_train = ZScoreDetector(
+        threshold=3.0
+    )
+
+    z_validation = ZScoreDetector(
+        threshold=3.0
+    )
+
+    z_test = ZScoreDetector(
+        threshold=3.0
+    )
+
+    train_df = quiet_call(
+        z_train.detect,
+        train_df
+    )
+
+    validation_df = quiet_call(
+        z_validation.detect,
+        validation_df
+    )
+
+    test_df = quiet_call(
+        z_test.detect,
+        test_df
+    )
+
+    print(
+        "     threshold = 3.0"
+    )
+
+    # ========================================================
+    # 8. KALMAN FILTER
+    # ========================================================
+
+    step(8, "Kalman filtering...")
+
+    kalman_train = KalmanFilterEstimator()
+    kalman_validation = KalmanFilterEstimator()
+    kalman_test = KalmanFilterEstimator()
+
+    train_df = quiet_call(
+        kalman_train.apply,
+        train_df,
+        split_name="train"
+    )
+
+    validation_df = quiet_call(
+        kalman_validation.apply,
+        validation_df,
+        split_name="validation"
+    )
+
+    test_df = quiet_call(
+        kalman_test.apply,
+        test_df,
+        split_name="test"
+    )
+
+    print(
+        "     state estimates updated"
+    )
+
+    # ========================================================
+    # 9. SLIDING WINDOWS
+    # ========================================================
+
+    step(9, "Creating sliding windows...")
+
+    
+    from pathlib import Path
+    
+    export_path = Path("output/tables/processed_test_df_for_pi.csv")
+    export_path.parent.mkdir(parents=True, exist_ok=True)
+    
+    test_df.to_csv(export_path, index=False)
+    
+    print(f"Processed test DataFrame exported to: {export_path}")
+    print(f"Export shape: {test_df.shape}")
+    print(f"Engine IDs: {sorted(test_df['engine_id'].unique().tolist())}")
+
+    
+    window_generator = WindowGenerator(
+        window_size=WINDOW_SIZE,
+        stride=1
+    )
+
+    (
+        X_train,
+        y_train,
+        metadata_train
+    ) = quiet_call(
+        window_generator.generate,
+        train_df,
+        split_name="train"
+    )
+
+    (
+        X_validation,
+        y_validation,
+        metadata_validation
+    ) = quiet_call(
+        window_generator.generate,
+        validation_df,
+        split_name="validation"
+    )
+
+    (
+        X_test,
+        y_test,
+        metadata_test
+    ) = quiet_call(
+        window_generator.generate,
+        test_df,
+        split_name="test"
+    )
+
+    print(
+        f"     windows: "
+        f"{len(X_train):,} / "
+        f"{len(X_validation):,} / "
+        f"{len(X_test):,}"
+    )
+
+    print(
+        f"     shape: "
+        f"{X_train.shape[1]} timesteps x "
+        f"{X_train.shape[2]} features"
+    )
+
+    # ========================================================
+    # 10. WAVELET FEATURES
+    # ========================================================
+
+    step(10, "Extracting wavelet features...")
+
+    sensor_columns = [
+        column
+        for column in train_df.columns
+        if column.startswith("sensor_")
+    ]
+
+    # --------------------------
+    # Training
+    # --------------------------
+
+    wavelet_train_extractor = (
+        WaveletFeatureExtractor()
+    )
+
+    quiet_call(
+        wavelet_train_extractor.set_input,
+        X_train
+    )
+
+    wavelet_train = quiet_call(
+        wavelet_train_extractor.extract,
+        X_train,
+        sensor_columns,
+        split_name="train"
+    )
+
+    # --------------------------
+    # Validation
+    # --------------------------
+
+    wavelet_validation_extractor = (
+        WaveletFeatureExtractor()
+    )
+
+    quiet_call(
+        wavelet_validation_extractor.set_input,
+        X_validation
+    )
+
+    wavelet_validation = quiet_call(
+        wavelet_validation_extractor.extract,
+        X_validation,
+        sensor_columns,
+        split_name="validation"
+    )
+
+    # --------------------------
+    # Test
+    # --------------------------
+
+    wavelet_test_extractor = (
+        WaveletFeatureExtractor()
+    )
+
+    quiet_call(
+        wavelet_test_extractor.set_input,
+        X_test
+    )
+
+    wavelet_test = quiet_call(
+        wavelet_test_extractor.extract,
+        X_test,
+        sensor_columns,
+        split_name="test"
+    )
+
+    print(
+        f"     features: "
+        f"{wavelet_train.shape[1] - 1}"
+    )
+
+    # ========================================================
+    # 11. ISOLATION FOREST
+    # ========================================================
+
+    step(11, "Isolation Forest...")
+
+    isolation_forest = IsolationForestDetector(
+        n_estimators=200,
+        max_samples="auto",
+        contamination="auto",
+        max_features=1.0,
+        random_state=42,
+        n_jobs=-1
+    )
+
+    # --------------------------
+    # Train
+    # --------------------------
+
+    quiet_call(
+        isolation_forest.fit,
+        wavelet_train
+    )
+
+    # --------------------------
+    # Validation scores
+    # --------------------------
+
+    validation_if_scores = quiet_call(
+        isolation_forest.anomaly_scores,
+        wavelet_validation
+    )
+
+    validation_if_labels = quiet_call(
+        isolation_forest.create_rul_labels,
+        metadata_validation,
+        rul_threshold=30
+    )
+
+    # --------------------------
+    # Validation threshold
+    # --------------------------
+
+    quiet_call(
+        isolation_forest.select_threshold,
+        validation_if_scores,
+        validation_if_labels
+    )
+
+    validation_if_predictions = (
+        np.asarray(validation_if_scores)
+        >= isolation_forest.threshold
+    ).astype(int)
+
+    isolation_validation_results = quiet_call(
+        isolation_forest.evaluate,
+        validation_if_labels,
+        validation_if_predictions,
+        validation_if_scores,
+        "validation"
+    )
+
+    # --------------------------
+    # Test
+    # --------------------------
+
+    test_if_predictions, test_if_scores = (
+        quiet_call(
+            isolation_forest.predict,
+            wavelet_test
+        )
+    )
+    # Save per-window Isolation Forest predictions
+
+    if_test_output = pd.DataFrame({
+        "window_id": wavelet_test["window_id"].to_numpy(),
+        "anomaly_prediction": test_if_predictions,
+        "decision_score": test_if_scores,
+    })
+
+    if_test_output.to_csv(
+        "output/tables/isolation_forest_test_predictions.csv",
+        index=False
+    )
+
+    print(
+        "Isolation Forest test predictions saved:",
+        "output/tables/isolation_forest_test_predictions.csv"
+    )
+    test_if_labels = quiet_call(
+        isolation_forest.create_rul_labels,
+        metadata_test,
+        rul_threshold=30
+    )
+
+    isolation_test_results = quiet_call(
+        isolation_forest.evaluate,
+        test_if_labels,
+        test_if_predictions,
+        test_if_scores,
+        "test"
+    )
+
+    # --------------------------
+    # Save results
+    # --------------------------
+
+    quiet_call(
+        isolation_forest.save_results,
+        isolation_validation_results
+    )
+
+    quiet_call(
+        isolation_forest.save_results,
+        isolation_test_results
+    )
+
+    quiet_call(
+        isolation_forest.plot_confusion_matrix,
+        test_if_labels,
+        test_if_predictions,
+        "test"
+    )
+
+    quiet_call(
+        isolation_forest.plot_roc_curve,
+        test_if_labels,
+        test_if_scores,
+        "test"
+    )
+
+    quiet_call(
+        isolation_forest.plot_score_distribution,
+        test_if_scores,
+        test_if_labels,
+        "test",
+        isolation_forest.threshold
+    )
+
+    quiet_call(
+        isolation_forest.measure_inference_time,
+        wavelet_test
+    )
+
+    print(
+        f"     test F1 "
+        f"{isolation_test_results['f1_score']:.4f} | "
+        f"AUC "
+        f"{isolation_test_results['roc_auc']:.4f}"
+    )
+
+    # ========================================================
+    # 12. DENSE AUTOENCODER
+    # ========================================================
+
+    step(12, "Dense Autoencoder...")
+
+    # --------------------------------------------------------
+    # Ground-truth labels
+    # --------------------------------------------------------
+
+    train_labels = (
+        metadata_train["target_rul"] <= 30
+    ).astype(int).to_numpy()
+
+    validation_labels = (
+        metadata_validation["target_rul"] <= 30
+    ).astype(int).to_numpy()
+
+    test_labels = (
+        metadata_test["target_rul"] <= 30
+    ).astype(int).to_numpy()
+
+    # --------------------------------------------------------
+    # Convert wavelet data to NumPy
+    # --------------------------------------------------------
+
+    X_wavelet_train = (
+        wavelet_train
+        .drop(columns=["window_id"])
+        .to_numpy(dtype=np.float32)
+    )
+
+    X_wavelet_validation = (
+        wavelet_validation
+        .drop(columns=["window_id"])
+        .to_numpy(dtype=np.float32)
+    )
+
+    X_wavelet_test = (
+        wavelet_test
+        .drop(columns=["window_id"])
+        .to_numpy(dtype=np.float32)
+    )
+
+    # --------------------------------------------------------
+    # Healthy training data
+    # --------------------------------------------------------
+
+    healthy_train = (
+        X_wavelet_train[
+            train_labels == 0
+        ]
+    )
+
+    healthy_validation = (
+        X_wavelet_validation[
+            validation_labels == 0
+        ]
+    )
+
+    # --------------------------------------------------------
+    # Create Autoencoder
+    # --------------------------------------------------------
+
+    autoencoder = AutoencoderDetector(
+        input_dim=X_wavelet_train.shape[1],
+        encoding_dim=64,
+        learning_rate=0.0005,
+        batch_size=128,
+        epochs=50
+    )
+
+    # --------------------------------------------------------
+    # Train
+    # --------------------------------------------------------
+
+    history, _ = quiet_call(
+        autoencoder.fit,
+        healthy_train,
+        healthy_validation
+    )
+
+    quiet_call(
+        autoencoder.plot_training_history,
+        history
+    )
+
+    # --------------------------------------------------------
+    # Validation reconstruction errors
+    # --------------------------------------------------------
+
+    validation_ae_errors = quiet_call(
+        autoencoder.reconstruction_errors,
+        X_wavelet_validation
+    )
+
+    # --------------------------------------------------------
+    # Select threshold using validation
+    # --------------------------------------------------------
+
+    quiet_call(
+        autoencoder.select_threshold,
+        validation_ae_errors,
+        validation_labels
+    )
+
+    validation_ae_predictions = (
+        np.asarray(validation_ae_errors)
+        >= autoencoder.threshold
+    ).astype(int)
+
+    autoencoder_validation_results = (
+        quiet_call(
+            autoencoder.evaluate,
+            validation_labels,
+            validation_ae_predictions,
+            validation_ae_errors,
+            "validation"
+        )
+    )
+
+    # --------------------------------------------------------
+    # Test
+    # --------------------------------------------------------
+
+    test_ae_predictions, test_ae_errors = (
+        quiet_call(
+            autoencoder.predict,
+            X_wavelet_test
+        )
+    )
+
+    autoencoder_test_results = quiet_call(
+        autoencoder.evaluate,
+        test_labels,
+        test_ae_predictions,
+        test_ae_errors,
+        "test"
+    )
+
+    # --------------------------------------------------------
+    # Save Autoencoder results
+    # --------------------------------------------------------
+
+    quiet_call(
+        autoencoder.save_results,
+        autoencoder_validation_results
+    )
+
+    quiet_call(
+        autoencoder.save_results,
+        autoencoder_test_results
+    )
+
+    quiet_call(
+        autoencoder.plot_error_distribution,
+        test_ae_errors,
+        test_labels,
+        autoencoder.threshold,
+        "test"
+    )
+
+    quiet_call(
+        autoencoder.plot_confusion_matrix,
+        test_labels,
+        test_ae_predictions,
+        "test"
+    )
+
+    quiet_call(
+        autoencoder.plot_roc_curve,
+        test_labels,
+        test_ae_errors,
+        "test"
+    )
+
+    quiet_call(
+        autoencoder.measure_inference_time,
+        X_wavelet_test
+    )
+
+    quiet_call(
+        autoencoder.save_model
+    )
+
+    print(
+        f"     test F1 "
+        f"{autoencoder_test_results['f1_score']:.4f} | "
+        f"AUC "
+        f"{autoencoder_test_results['roc_auc']:.4f}"
+    )
+
+    # ========================================================
+    # 13. PROPOSED FAULT-SCORE FUSION
+    # ========================================================
+
+    step(13, "Fault-score fusion...")
+
+    """
+    Proposed fusion:
+
+        Isolation Forest
+                +
+        Dense Autoencoder
+                |
+          score alignment
+                |
+        validation normalization
+                |
+          weighted fusion
+                |
+        validation threshold
+                |
+          final test result
+
+    Validation data is used for normalization and
+    threshold selection.
+
+    Test data is used only for final evaluation.
+    """
+
+    # --------------------------------------------------------
+    # Create fusion model
+    # --------------------------------------------------------
+
+    fault_fusion = FaultScoreFusion(
+        isolation_weight=0.5,
+        autoencoder_weight=0.5
+    )
+
+    # --------------------------------------------------------
+    # Prepare arrays
+    # --------------------------------------------------------
+
+    validation_if_scores = np.asarray(
+        validation_if_scores,
+        dtype=np.float64
+    ).reshape(-1)
+
+    validation_ae_errors = np.asarray(
+        validation_ae_errors,
+        dtype=np.float64
+    ).reshape(-1)
+
+    validation_labels_array = np.asarray(
+        validation_labels,
+        dtype=int
+    ).reshape(-1)
+
+    test_if_scores = np.asarray(
+        test_if_scores,
+        dtype=np.float64
+    ).reshape(-1)
+
+    test_ae_errors = np.asarray(
+        test_ae_errors,
+        dtype=np.float64
+    ).reshape(-1)
+
+    test_labels_array = np.asarray(
+        test_labels,
+        dtype=int
+    ).reshape(-1)
+
+    # --------------------------------------------------------
+    # Safety check
+    # --------------------------------------------------------
+
+    if not (
+        len(validation_if_scores)
+        == len(validation_ae_errors)
+        == len(validation_labels_array)
+    ):
+        raise ValueError(
+            "Validation fusion arrays have "
+            "different lengths."
+        )
+
+    if not (
+        len(test_if_scores)
+        == len(test_ae_errors)
+        == len(test_labels_array)
+    ):
+        raise ValueError(
+            "Test fusion arrays have "
+            "different lengths."
+        )
+
+    # --------------------------------------------------------
+    # Align Isolation Forest score direction
+    # --------------------------------------------------------
+    #
+    # Higher score must mean:
+    # higher probability of anomaly.
+    #
+    # The direction is determined ONLY from
+    # validation ROC-AUC.
+
+    raw_auc = roc_auc_score(
+        validation_labels_array,
+        validation_if_scores
+    )
+
+    reversed_auc = roc_auc_score(
+        validation_labels_array,
+        -validation_if_scores
+    )
+
+    if reversed_auc > raw_auc:
+
+        validation_if_aligned = (
+            -validation_if_scores
+        )
+
+        test_if_aligned = (
+            -test_if_scores
+        )
+
+    else:
+
+        validation_if_aligned = (
+            validation_if_scores
+        )
+
+        test_if_aligned = (
+            test_if_scores
+        )
+
+    # --------------------------------------------------------
+    # Normalize scores
+    # --------------------------------------------------------
+    #
+    # IMPORTANT:
+    # Fit ONLY on validation data.
+    #
+    # Do NOT fit the scaler on test data.
+
+    fault_fusion.fit_scaler(
+        validation_if_aligned,
+        validation_ae_errors
+    )
+
+    (
+        validation_if_normalized,
+        validation_ae_normalized
+    ) = fault_fusion.transform_scores(
+        validation_if_aligned,
+        validation_ae_errors
+    )
+
+    # --------------------------------------------------------
+    # Validation fused score
+    # --------------------------------------------------------
+
+    validation_fused_scores = (
+        fault_fusion.fuse_scores(
+            validation_if_normalized,
+            validation_ae_normalized
+        )
+    )
+
+    # --------------------------------------------------------
+    # Select fusion threshold
+    # --------------------------------------------------------
+
+    fault_fusion.select_threshold(
+        validation_fused_scores,
+        validation_labels_array
+    )
+
+    validation_fusion_predictions = (
+        fault_fusion.predict(
+            validation_fused_scores
+        )
+    )
+
+    # --------------------------------------------------------
+    # Validation evaluation
+    # --------------------------------------------------------
+
+    fusion_validation_results = (
+        fault_fusion.evaluate(
+            validation_labels_array,
+            validation_fusion_predictions,
+            validation_fused_scores,
+            "validation"
+        )
+    )
+
+    # --------------------------------------------------------
+    # TEST NORMALIZATION
+    # --------------------------------------------------------
+    #
+    # Reuse validation-fitted scaler.
+
+    (
+        test_if_normalized,
+        test_ae_normalized
+    ) = fault_fusion.transform_scores(
+        test_if_aligned,
+        test_ae_errors
+    )
+
+    # --------------------------------------------------------
+    # Test fused score
+    # --------------------------------------------------------
+
+    test_fused_scores = (
+        fault_fusion.fuse_scores(
+            test_if_normalized,
+            test_ae_normalized
+        )
+    )
+
+    # --------------------------------------------------------
+    # Test prediction
+    # --------------------------------------------------------
+
+    test_fusion_predictions = (
+        fault_fusion.predict(
+            test_fused_scores
+        )
+    )
+
+    # --------------------------------------------------------
+    # Test evaluation
+    # --------------------------------------------------------
+
+    fusion_test_results = (
+        fault_fusion.evaluate(
+            test_labels_array,
+            test_fusion_predictions,
+            test_fused_scores,
+            "test"
+        )
+    )
+
+    # --------------------------------------------------------
+    # Save validation fusion scores
+    # --------------------------------------------------------
+
+    fault_fusion.save_scores(
+        window_ids=(
+            metadata_validation[
+                "window_id"
+            ].to_numpy()
+        ),
+        labels=validation_labels_array,
+        isolation_scores=validation_if_aligned,
+        autoencoder_errors=validation_ae_errors,
+        isolation_normalized=validation_if_normalized,
+        autoencoder_normalized=validation_ae_normalized,
+        fused_scores=validation_fused_scores,
+        predictions=validation_fusion_predictions,
+        output_path=(
+            "output/tables/fusion/"
+            "validation_anomaly_scores.csv"
+        )
+    )
+
+    # --------------------------------------------------------
+    # Save test fusion scores
+    # --------------------------------------------------------
+
+    fault_fusion.save_scores(
+        window_ids=(
+            metadata_test[
+                "window_id"
+            ].to_numpy()
+        ),
+        labels=test_labels_array,
+        isolation_scores=test_if_aligned,
+        autoencoder_errors=test_ae_errors,
+        isolation_normalized=test_if_normalized,
+        autoencoder_normalized=test_ae_normalized,
+        fused_scores=test_fused_scores,
+        predictions=test_fusion_predictions,
+        output_path=(
+            "output/tables/fusion/"
+            "test_anomaly_scores.csv"
+        )
+    )
+
+    # --------------------------------------------------------
+    # Save final fusion results
+    # --------------------------------------------------------
+
+    fault_fusion.save_results(
+        fusion_validation_results,
+        "output/tables/fusion/"
+        "validation_results.csv"
+    )
+
+    fault_fusion.save_results(
+        fusion_test_results,
+        "output/tables/fusion/"
+        "results.csv"
+    )
+
+    # --------------------------------------------------------
+    # Fusion figures
+    # --------------------------------------------------------
+
+    fault_fusion.plot_confusion_matrix(
+        test_labels_array,
+        test_fusion_predictions,
+        "output/figures/"
+        "fusion_confusion_test.png"
+    )
+
+    fault_fusion.plot_roc_curve(
+        test_labels_array,
+        test_fused_scores,
+        "output/figures/"
+        "fusion_roc_test.png"
+    )
+
+    fault_fusion.plot_score_distribution(
+        test_fused_scores,
+        test_labels_array,
+        fault_fusion.threshold,
+        "output/figures/"
+        "fusion_score_distribution_test.png"
+    )
+
+    # --------------------------------------------------------
+    # Fusion inference
+    # --------------------------------------------------------
+
+    quiet_call(
+        fault_fusion.measure_inference_time,
+        test_if_aligned,
+        test_ae_errors
+    )
+
+    print(
+        f"     test F1 "
+        f"{fusion_test_results['f1_score']:.4f} | "
+        f"AUC "
+        f"{fusion_test_results['roc_auc']:.4f}"
+    )
+
+    # ========================================================
+    # 14. LSTM RUL PREDICTION
+    # ========================================================
+
+    step(14, "LSTM RUL prediction...")
+
+    # --------------------------------------------------------
+    # LSTM input
+    # --------------------------------------------------------
+
+    X_train_lstm = (
+        X_train.astype(np.float32)
+    )
+
+    X_validation_lstm = (
+        X_validation.astype(np.float32)
+    )
+
+    X_test_lstm = (
+        X_test.astype(np.float32)
+    )
+
+    # --------------------------------------------------------
+    # RUL targets
+    # --------------------------------------------------------
+
+    y_train_lstm = (
+        metadata_train[
+            "target_rul"
+        ].to_numpy(
+            dtype=np.float32
+        )
+    )
+
+    y_validation_lstm = (
+        metadata_validation[
+            "target_rul"
+        ].to_numpy(
+            dtype=np.float32
+        )
+    )
+
+    y_test_lstm = (
+        metadata_test[
+            "target_rul"
+        ].to_numpy(
+            dtype=np.float32
+        )
+    )
+
+    # --------------------------------------------------------
+    # Create predictor
+    # --------------------------------------------------------
+
+    lstm_predictor = LSTMPredictor(
+        timesteps=X_train_lstm.shape[1],
+        features=X_train_lstm.shape[2],
+        lstm_units=64,
+        learning_rate=0.001,
+        batch_size=128,
+        epochs=50,
+        dropout=0.2,
+    )
+
+    # --------------------------------------------------------
+    # Train
+    # --------------------------------------------------------
+
+    lstm_history, _ = quiet_call(
+        lstm_predictor.fit,
+        X_train_lstm,
+        y_train_lstm,
+        X_validation_lstm,
+        y_validation_lstm
+    )
+
+    quiet_call(
+        lstm_predictor.plot_training_history,
+        lstm_history
+    )
+
+    # --------------------------------------------------------
+    # Validation prediction
+    # --------------------------------------------------------
+
+    validation_rul_pred = quiet_call(
+        lstm_predictor.predict,
+        X_validation_lstm
+    )
+
+    validation_rul_results = quiet_call(
+        lstm_predictor.evaluate,
+        y_validation_lstm,
+        validation_rul_pred,
+        "validation"
+    )
+
+    # --------------------------------------------------------
+    # Test prediction
+    # --------------------------------------------------------
+
+    test_rul_pred = quiet_call(
+        lstm_predictor.predict,
+        X_test_lstm
+    )
+
+    test_rul_results = quiet_call(
+        lstm_predictor.evaluate,
+        y_test_lstm,
+        test_rul_pred,
+        "test"
+    )
+
+    # --------------------------------------------------------
+    # Required figure
+    # --------------------------------------------------------
+
+    quiet_call(
+        lstm_predictor.plot_actual_vs_predicted,
+        y_test_lstm,
+        test_rul_pred,
+        "test"
+    )
+
+    # --------------------------------------------------------
+    # Save results
+    # --------------------------------------------------------
+
+    quiet_call(
+        lstm_predictor.save_results,
+        validation_rul_results
+    )
+
+    quiet_call(
+        lstm_predictor.save_results,
+        test_rul_results
+    )
+
+    quiet_call(
+        lstm_predictor.save_model
+    )
+
+    print(
+        f"     MAE "
+        f"{test_rul_results['mae']:.2f} | "
+        f"RMSE "
+        f"{test_rul_results['rmse']:.2f} | "
+        f"R2 "
+        f"{test_rul_results['r2']:.3f}"
+    )
+
+    # ========================================================
+    # 15. FINAL RESULTS
+    # ========================================================
+
+    step(15, "Final results")
+
+    print()
+    print("Fault detection")
+
+    print(
+        f"  Isolation Forest : "
+        f"F1 "
+        f"{isolation_test_results['f1_score']:.2%} | "
+        f"AUC "
+        f"{isolation_test_results['roc_auc']:.3f}"
+    )
+
+    print(
+        f"  Autoencoder      : "
+        f"F1 "
+        f"{autoencoder_test_results['f1_score']:.2%} | "
+        f"AUC "
+        f"{autoencoder_test_results['roc_auc']:.3f}"
+    )
+
+    print(
+        f"  Fusion           : "
+        f"F1 "
+        f"{fusion_test_results['f1_score']:.2%} | "
+        f"AUC "
+        f"{fusion_test_results['roc_auc']:.3f}"
+    )
+
+    print()
+    print("RUL prediction")
+
+    print(
+        f"  LSTM             : "
+        f"MAE "
+        f"{test_rul_results['mae']:.2f} | "
+        f"RMSE "
+        f"{test_rul_results['rmse']:.2f} | "
+        f"R2 "
+        f"{test_rul_results['r2']:.3f}"
+    )
+
+    print()
+    print(
+        f"Data: "
+        f"{len(X_train):,} train / "
+        f"{len(X_validation):,} val / "
+        f"{len(X_test):,} test windows"
+    )
+
+    print()
+    print("Done.")
+
+
+# ============================================================
+# ENTRY POINT
+# ============================================================
+
+if __name__ == "__main__":
+    main()
+
+
+========================================
+FILE: configs\config.py
+========================================
+
+from pathlib import Path
+
+# ==========================================================
+# Project Paths
+# ==========================================================
+
+BASE_DIR = Path(__file__).resolve().parent.parent
+
+DATASET_DIR = BASE_DIR / "datasets" / "CMAPSSData"
+
+TRAIN_FILE = DATASET_DIR / "train_FD001.txt"
+TEST_FILE = DATASET_DIR / "test_FD001.txt"
+RUL_FILE = DATASET_DIR / "RUL_FD001.txt"
+
+OUTPUT_DIR = BASE_DIR / "output"
+
+FIGURES_DIR = OUTPUT_DIR / "figures"
+TABLES_DIR = OUTPUT_DIR / "tables"
+MODELS_DIR = OUTPUT_DIR / "models"
+LOGS_DIR = OUTPUT_DIR / "logs"
+
+# ==========================================================
+# Visualization
+# ==========================================================
+
+FIG_DPI = 300
+
+# ==========================================================
+# Noise Filter
+# ==========================================================
+
+SAVGOL_WINDOW = 11
+SAVGOL_POLYORDER = 2
+
+# ==========================================================
+# Z-Score
+# ==========================================================
+
+ZSCORE_THRESHOLD = 3.0
+
+# ==========================================================
+# Kalman Filter Parameters
+# ==========================================================
+
+KF_PROCESS_VARIANCE = 1e-3
+KF_MEASUREMENT_VARIANCE = 5e-3
+KF_INITIAL_ERROR = 1.0
+
+# ==========================================================
+# Sliding Window
+# ==========================================================
+
+WINDOW_SIZE = 30
+
+# ==========================================================
+# Wavelet Feature Extraction
+# ==========================================================
+
+WAVELET_NAME = "db4"
+WAVELET_LEVEL = 2
+
+# ==========================================================
+# Random Seed
+# ==========================================================
+
+RANDOM_STATE = 42
+
+
+========================================
+FILE: src\data\loader.py
+========================================
+
+"""
+NASA C-MAPSS Dataset Loader
+"""
+
+import pandas as pd
+from pathlib import Path
+
+
+class CMAPSSLoader:
+    """Loads NASA C-MAPSS datasets."""
+
+    def __init__(self, train_path: Path, test_path: Path, rul_path: Path):
+        self.train_path = train_path
+        self.test_path = test_path
+        self.rul_path = rul_path
+
+        self.columns = (
+            ["engine_id", "cycle"]
+            + [f"setting_{i}" for i in range(1, 4)]
+            + [f"sensor_{i}" for i in range(1, 22)]
+        )
+
+    def _load_file(self, path: Path) -> pd.DataFrame:
+        df = pd.read_csv(
+            path,
+            sep=r"\s+",
+            header=None,
+            engine="python"
+        )
+
+        # Remove empty columns present in NASA files
+        df = df.iloc[:, :26]
+        df.columns = self.columns
+
+        return df
+
+    def load_train(self) -> pd.DataFrame:
+        return self._load_file(self.train_path)
+
+    def load_test(self) -> pd.DataFrame:
+        return self._load_file(self.test_path)
+
+    def load_rul(self) -> pd.DataFrame:
+        return pd.read_csv(self.rul_path, header=None, names=["RUL"])
+
+
+========================================
+FILE: src\data\preprocessing.py
+========================================
+
+"""
+Data Preprocessing Module
+"""
+
+import pandas as pd
+
+
+class Preprocessor:
+    """
+    Handles preprocessing of the NASA C-MAPSS dataset.
+    """
+
+    def __init__(self):
+        self.columns_to_remove = [
+            "setting_3",
+            "sensor_1",
+            "sensor_5",
+            "sensor_10",
+            "sensor_16",
+            "sensor_18",
+            "sensor_19",
+        ]
+
+    def remove_constant_features(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Remove constant features from the dataset.
+        """
+
+        cleaned_df = df.drop(columns=self.columns_to_remove)
+
+        print("\n========== PREPROCESSING ==========")
+        print(f"Original Shape : {df.shape}")
+        print(f"Processed Shape: {cleaned_df.shape}")
+
+        print("\nRemoved Features:")
+        for feature in self.columns_to_remove:
+            print(f"  ✓ {feature}")
+
+        return cleaned_df
+
+    def add_rul(self, df: pd.DataFrame) -> pd.DataFrame:
+        """
+        Compute Remaining Useful Life (RUL) for every row.
+        RUL = Max Cycle of Engine - Current Cycle
+        """
+
+        df = df.copy()
+
+        max_cycles = (
+            df.groupby("engine_id")["cycle"]
+            .max()
+            .rename("max_cycle")
+        )
+
+        df = df.merge(
+            max_cycles,
+            on="engine_id",
+            how="left"
+        )
+
+        df["RUL"] = df["max_cycle"] - df["cycle"]
+
+        df.drop(columns=["max_cycle"], inplace=True)
+
+        print("\n========== RUL GENERATION ==========")
+        print(f"Minimum RUL : {df['RUL'].min()}")
+        print(f"Maximum RUL : {df['RUL'].max()}")
+        print(f"Average RUL : {df['RUL'].mean():.2f}")
+
+        print("\nFirst 10 Samples:\n")
+        print(
+            df[
+                ["engine_id", "cycle", "RUL"]
+            ].head(10)
+        )
+
+        return df
+
+
+========================================
+FILE: src\data\normalizer.py
+========================================
+
+"""
+Feature Normalization Module
+
+Uses StandardScaler and supports:
+1. fit()
+2. transform()
+3. fit_transform()
+4. save()
+5. load()
+"""
+
+from pathlib import Path
+import joblib
+import pandas as pd
+from sklearn.preprocessing import StandardScaler
+
+
+class DataNormalizer:
+
+    def __init__(self):
+
+        self.scaler = StandardScaler()
+
+        self.exclude_columns = [
+            "engine_id",
+            "cycle",
+            "RUL"
+        ]
+
+    def fit(self, df: pd.DataFrame):
+
+        feature_columns = [
+            col for col in df.columns
+            if col not in self.exclude_columns
+        ]
+
+        self.scaler.fit(df[feature_columns])
+
+        self.feature_columns = feature_columns
+
+        return self
+
+    def transform(self, df: pd.DataFrame):
+
+        df = df.copy()
+
+        df[self.feature_columns] = self.scaler.transform(
+            df[self.feature_columns]
+        )
+
+        return df
+
+    def fit_transform(self, df: pd.DataFrame):
+
+        self.fit(df)
+
+        return self.transform(df)
+
+    def save(self, filepath):
+
+        Path(filepath).parent.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        joblib.dump(self.scaler, filepath)
+
+        print(f"\n✓ Scaler saved to {filepath}")
+
+    def load(self, filepath):
+
+        self.scaler = joblib.load(filepath)
+
+        print(f"\n✓ Scaler loaded from {filepath}")
+
+
+========================================
+FILE: src\data\splitter.py
+========================================
+
+"""
+Engine-wise Train / Validation / Test Splitter
+
+Splits C-MAPSS data by engine_id to prevent temporal
+and engine-level data leakage.
+"""
+
+import numpy as np
+import pandas as pd
+
+
+class EngineWiseSplitter:
+
+    def __init__(
+        self,
+        train_ratio=0.70,
+        validation_ratio=0.15,
+        test_ratio=0.15,
+        random_state=42
+    ):
+
+        if not np.isclose(
+            train_ratio + validation_ratio + test_ratio,
+            1.0
+        ):
+            raise ValueError(
+                "Train, validation and test ratios must sum to 1.0."
+            )
+
+        self.train_ratio = train_ratio
+        self.validation_ratio = validation_ratio
+        self.test_ratio = test_ratio
+        self.random_state = random_state
+
+    def split(self, df):
+
+        engines = np.array(
+            sorted(df["engine_id"].unique())
+        )
+
+        rng = np.random.default_rng(
+            self.random_state
+        )
+
+        rng.shuffle(engines)
+
+        total_engines = len(engines)
+
+        train_count = int(
+            total_engines * self.train_ratio
+        )
+
+        validation_count = int(
+            total_engines * self.validation_ratio
+        )
+
+        train_engines = engines[
+            :train_count
+        ]
+
+        validation_engines = engines[
+            train_count:
+            train_count + validation_count
+        ]
+
+        test_engines = engines[
+            train_count + validation_count:
+        ]
+
+        train_df = df[
+            df["engine_id"].isin(train_engines)
+        ].copy()
+
+        validation_df = df[
+            df["engine_id"].isin(validation_engines)
+        ].copy()
+
+        test_df = df[
+            df["engine_id"].isin(test_engines)
+        ].copy()
+
+        train_df.sort_values(
+            ["engine_id", "cycle"],
+            inplace=True
+        )
+
+        validation_df.sort_values(
+            ["engine_id", "cycle"],
+            inplace=True
+        )
+
+        test_df.sort_values(
+            ["engine_id", "cycle"],
+            inplace=True
+        )
+
+        train_df.reset_index(
+            drop=True,
+            inplace=True
+        )
+
+        validation_df.reset_index(
+            drop=True,
+            inplace=True
+        )
+
+        test_df.reset_index(
+            drop=True,
+            inplace=True
+        )
+
+        print("\n" + "=" * 70)
+        print("ENGINE-WISE DATA SPLIT")
+        print("=" * 70)
+
+        print(
+            f"Total Engines      : {total_engines}"
+        )
+
+        print(
+            f"Training Engines   : "
+            f"{len(train_engines)}"
+        )
+
+        print(
+            f"Validation Engines : "
+            f"{len(validation_engines)}"
+        )
+
+        print(
+            f"Test Engines       : "
+            f"{len(test_engines)}"
+        )
+
+        print("\nTraining Engine IDs:")
+        print(
+            sorted(train_engines.tolist())
+        )
+
+        print("\nValidation Engine IDs:")
+        print(
+            sorted(validation_engines.tolist())
+        )
+
+        print("\nTest Engine IDs:")
+        print(
+            sorted(test_engines.tolist())
+        )
+
+        print("\nDataset Shapes:")
+
+        print(
+            f"Train      : {train_df.shape}"
+        )
+
+        print(
+            f"Validation : {validation_df.shape}"
+        )
+
+        print(
+            f"Test       : {test_df.shape}"
+        )
+
+        # Safety check
+        train_set = set(train_engines)
+        validation_set = set(validation_engines)
+        test_set = set(test_engines)
+
+        assert train_set.isdisjoint(validation_set)
+        assert train_set.isdisjoint(test_set)
+        assert validation_set.isdisjoint(test_set)
+
+        print(
+            "\n✓ No engine appears in more than one split."
+        )
+
+        return (
+            train_df,
+            validation_df,
+            test_df
+        )
+
+
+========================================
+FILE: src\signal_processing\kalman_filter.py
+========================================
+
+"""
+Kalman Filter Based State Estimation
+
+Applies a 1-D Kalman Filter independently to every
+sensor of every engine.
+
+The implementation:
+- Processes each engine independently.
+- Processes each sensor independently.
+- Preserves all non-sensor columns.
+- Saves filtered datasets.
+- Generates valid before/after plots.
+- Automatically selects an engine that actually exists
+  in the current dataset.
+"""
+
+from pathlib import Path
+
+import matplotlib.pyplot as plt
+import pandas as pd
+
+from configs.config import (
+    FIGURES_DIR,
+    TABLES_DIR,
+    FIG_DPI,
+    KF_PROCESS_VARIANCE,
+    KF_MEASUREMENT_VARIANCE,
+    KF_INITIAL_ERROR,
+)
+
+
+class KalmanFilterEstimator:
+
+    def __init__(
+        self,
+        process_variance=KF_PROCESS_VARIANCE,
+        measurement_variance=KF_MEASUREMENT_VARIANCE,
+        initial_error=KF_INITIAL_ERROR,
+    ):
+
+        self.Q = process_variance
+        self.R = measurement_variance
+        self.P0 = initial_error
+
+    # ==========================================================
+    # 1-D Kalman Filter
+    # ==========================================================
+
+    def _filter_signal(self, signal):
+
+        if len(signal) == 0:
+            return []
+
+        x_est = float(signal[0])
+        P = self.P0
+
+        filtered = []
+
+        for measurement in signal:
+
+            measurement = float(measurement)
+
+            # --------------------------------------------------
+            # Prediction
+            # --------------------------------------------------
+
+            x_pred = x_est
+
+            P_pred = P + self.Q
+
+            # --------------------------------------------------
+            # Kalman Gain
+            # --------------------------------------------------
+
+            denominator = P_pred + self.R
+
+            if denominator <= 0:
+                K = 0.0
+            else:
+                K = P_pred / denominator
+
+            # --------------------------------------------------
+            # Measurement Update
+            # --------------------------------------------------
+
+            x_est = (
+                x_pred
+                + K * (measurement - x_pred)
+            )
+
+            # --------------------------------------------------
+            # Covariance Update
+            # --------------------------------------------------
+
+            P = (1.0 - K) * P_pred
+
+            filtered.append(x_est)
+
+        return filtered
+
+    # ==========================================================
+    # Apply Kalman Filter
+    # ==========================================================
+
+    def apply(
+        self,
+        df,
+        split_name="dataset"
+    ):
+
+        print("\n" + "=" * 70)
+        print("KALMAN FILTER STATE ESTIMATION")
+        print("=" * 70)
+
+        filtered_df = df.copy()
+
+        # ------------------------------------------------------
+        # Identify sensor columns
+        # ------------------------------------------------------
+
+        sensor_columns = [
+            col
+            for col in filtered_df.columns
+            if col.startswith("sensor_")
+        ]
+
+        engines = sorted(
+            filtered_df["engine_id"]
+            .unique()
+        )
+
+        print(
+            f"Engines : {len(engines)}"
+        )
+
+        print(
+            f"Sensors : {len(sensor_columns)}"
+        )
+
+        print(
+            f"Split   : {split_name}"
+        )
+
+        # ------------------------------------------------------
+        # Filter each engine independently
+        # ------------------------------------------------------
+
+        for engine in engines:
+
+            engine_mask = (
+                filtered_df["engine_id"]
+                == engine
+            )
+
+            engine_data = (
+                filtered_df.loc[
+                    engine_mask
+                ]
+                .sort_values("cycle")
+            )
+
+            for sensor in sensor_columns:
+
+                signal = (
+                    engine_data[sensor]
+                    .to_numpy()
+                )
+
+                filtered_signal = (
+                    self._filter_signal(
+                        signal
+                    )
+                )
+
+                filtered_df.loc[
+                    engine_data.index,
+                    sensor
+                ] = filtered_signal
+
+        # ------------------------------------------------------
+        # Save filtered dataset
+        # ------------------------------------------------------
+
+        TABLES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_file = (
+            TABLES_DIR
+            / f"kalman_filtered_{split_name}.csv"
+        )
+
+        filtered_df.to_csv(
+            output_file,
+            index=False
+        )
+
+        print(
+            f"\n✓ Filtered dataset saved:"
+            f"\n  {output_file}"
+        )
+
+        # ------------------------------------------------------
+        # Generate comparison plots
+        # ------------------------------------------------------
+
+        self._plot_examples(
+            original=df,
+            filtered=filtered_df,
+            sensor_columns=sensor_columns,
+            split_name=split_name,
+        )
+
+        print(
+            "✓ Comparison plots saved"
+        )
+
+        return filtered_df
+
+    # ==========================================================
+    # Plot Examples
+    # ==========================================================
+
+    def _plot_examples(
+        self,
+        original,
+        filtered,
+        sensor_columns,
+        split_name,
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # ------------------------------------------------------
+        # Automatically select the first available engine
+        # ------------------------------------------------------
+
+        engines = sorted(
+            original["engine_id"]
+            .unique()
+        )
+
+        if len(engines) == 0:
+            print(
+                "⚠ No engines available for plotting."
+            )
+            return
+
+        engine = engines[0]
+
+        original_engine = original[
+            original["engine_id"] == engine
+        ].sort_values("cycle")
+
+        filtered_engine = filtered[
+            filtered["engine_id"] == engine
+        ].sort_values("cycle")
+
+        if original_engine.empty:
+            print(
+                "⚠ No data available for plot."
+            )
+            return
+
+        # ------------------------------------------------------
+        # Representative sensors
+        # ------------------------------------------------------
+
+        preferred_sensors = [
+            "sensor_2",
+            "sensor_9",
+            "sensor_14",
+        ]
+
+        sensors = [
+            sensor
+            for sensor in preferred_sensors
+            if sensor in sensor_columns
+        ]
+
+        # Fallback if one of the preferred sensors
+        # does not exist.
+        if not sensors:
+            sensors = sensor_columns[:3]
+
+        # ------------------------------------------------------
+        # Generate plots
+        # ------------------------------------------------------
+
+        for sensor in sensors:
+
+            plt.figure(
+                figsize=(10, 5)
+            )
+
+            plt.plot(
+                original_engine["cycle"],
+                original_engine[sensor],
+                label="Original",
+                alpha=0.65,
+            )
+
+            plt.plot(
+                filtered_engine["cycle"],
+                filtered_engine[sensor],
+                label="Kalman Filtered",
+                linewidth=2,
+            )
+
+            plt.title(
+                f"{sensor} - Engine {engine} "
+                f"({split_name})"
+            )
+
+            plt.xlabel(
+                "Cycle"
+            )
+
+            plt.ylabel(
+                sensor
+            )
+
+            plt.legend()
+
+            plt.grid(
+                alpha=0.3
+            )
+
+            plt.tight_layout()
+
+            output_file = (
+                FIGURES_DIR
+                / f"{sensor}_kalman_{split_name}.png"
+            )
+
+            plt.savefig(
+                output_file,
+                dpi=FIG_DPI,
+                bbox_inches="tight",
+            )
+
+            plt.close()
+
+        print(
+            f"  Plots generated using "
+            f"Engine {engine} ({split_name})"
+        )
+
+
+========================================
+FILE: src\features\wavelet_features.py
+========================================
+
+"""
+Wavelet-Based Feature Extraction
+
+Extracts time-domain and wavelet-domain features from
+sliding-window sensor sequences.
+
+Train, validation, and test outputs are saved separately
+to prevent accidental overwriting.
+"""
+
+import numpy as np
+import pandas as pd
+import pywt
+import matplotlib.pyplot as plt
+
+from configs.config import (
+    WAVELET_NAME,
+    WAVELET_LEVEL,
+    FIGURES_DIR,
+    TABLES_DIR,
+)
+
+
+class WaveletFeatureExtractor:
+
+    def __init__(
+        self,
+        wavelet=WAVELET_NAME,
+        level=WAVELET_LEVEL
+    ):
+        self.wavelet = wavelet
+        self.level = level
+        self._last_X = None
+
+    # ======================================================
+    # Statistical Features
+    # ======================================================
+
+    @staticmethod
+    def _statistical_features(signal):
+
+        signal = np.asarray(
+            signal,
+            dtype=np.float64
+        )
+
+        return {
+            "mean": np.mean(signal),
+            "std": np.std(signal),
+            "variance": np.var(signal),
+            "rms": np.sqrt(
+                np.mean(signal ** 2)
+            ),
+            "max": np.max(signal),
+            "min": np.min(signal),
+            "peak_to_peak": (
+                np.max(signal)
+                - np.min(signal)
+            ),
+        }
+
+    # ======================================================
+    # Wavelet Energy
+    # ======================================================
+
+    @staticmethod
+    def _wavelet_energy(coefficients):
+
+        energy = 0.0
+
+        for coefficient in coefficients:
+
+            energy += np.sum(
+                np.square(coefficient)
+            )
+
+        return energy
+
+    # ======================================================
+    # Wavelet Entropy
+    # ======================================================
+
+    @staticmethod
+    def _wavelet_entropy(coefficients):
+
+        energies = []
+
+        for coefficient in coefficients:
+
+            energy = np.square(
+                coefficient
+            )
+
+            energies.extend(
+                energy.tolist()
+            )
+
+        energies = np.asarray(
+            energies,
+            dtype=np.float64
+        )
+
+        total_energy = np.sum(
+            energies
+        )
+
+        if total_energy <= 0:
+            return 0.0
+
+        probabilities = (
+            energies / total_energy
+        )
+
+        probabilities = probabilities[
+            probabilities > 0
+        ]
+
+        entropy = -np.sum(
+            probabilities
+            * np.log2(probabilities)
+        )
+
+        return entropy
+
+    # ======================================================
+    # Single Sensor
+    # ======================================================
+
+    def _extract_sensor_features(
+        self,
+        signal,
+        prefix
+    ):
+
+        features = {}
+
+        # --------------------------------------------------
+        # Time-domain features
+        # --------------------------------------------------
+
+        statistics = (
+            self._statistical_features(
+                signal
+            )
+        )
+
+        for name, value in statistics.items():
+
+            features[
+                f"{prefix}_{name}"
+            ] = value
+
+        # --------------------------------------------------
+        # Wavelet decomposition
+        # --------------------------------------------------
+
+        wavelet = pywt.Wavelet(
+            self.wavelet
+        )
+
+        maximum_level = (
+            pywt.dwt_max_level(
+                data_len=len(signal),
+                filter_len=wavelet.dec_len
+            )
+        )
+
+        level = min(
+            self.level,
+            maximum_level
+        )
+
+        coefficients = pywt.wavedec(
+            signal,
+            self.wavelet,
+            level=level,
+            mode="symmetric"
+        )
+
+        # --------------------------------------------------
+        # Wavelet-domain features
+        # --------------------------------------------------
+
+        features[
+            f"{prefix}_wavelet_energy"
+        ] = self._wavelet_energy(
+            coefficients
+        )
+
+        features[
+            f"{prefix}_wavelet_entropy"
+        ] = self._wavelet_entropy(
+            coefficients
+        )
+
+        return features
+
+    # ======================================================
+    # Extract Features
+    # ======================================================
+
+    def extract(
+        self,
+        X,
+        sensor_columns,
+        split_name="dataset"
+    ):
+
+        print("\n" + "=" * 70)
+        print(
+            f"WAVELET FEATURE EXTRACTION - "
+            f"{split_name.upper()}"
+        )
+        print("=" * 70)
+
+        print(
+            f"Wavelet   : {self.wavelet}"
+        )
+
+        print(
+            f"Level     : {self.level}"
+        )
+
+        print(
+            f"Windows   : {X.shape[0]}"
+        )
+
+        print(
+            f"Timesteps : {X.shape[1]}"
+        )
+
+        print(
+            f"Sensors   : {len(sensor_columns)}"
+        )
+
+        feature_rows = []
+
+        total_windows = len(X)
+
+        # --------------------------------------------------
+        # Process every window independently
+        # --------------------------------------------------
+
+        for window_index, window in enumerate(X):
+
+            row = {
+                "window_id": window_index
+            }
+
+            for sensor_index, sensor in enumerate(
+                sensor_columns
+            ):
+
+                signal = window[
+                    :,
+                    sensor_index
+                ]
+
+                sensor_features = (
+                    self._extract_sensor_features(
+                        signal,
+                        sensor
+                    )
+                )
+
+                row.update(
+                    sensor_features
+                )
+
+            feature_rows.append(row)
+
+            if (
+                window_index % 1000 == 0
+                or window_index
+                == total_windows - 1
+            ):
+
+                print(
+                    f"Processed "
+                    f"{window_index + 1}/"
+                    f"{total_windows} windows..."
+                )
+
+        feature_df = pd.DataFrame(
+            feature_rows
+        )
+
+        # ==================================================
+        # Save Split-Specific Feature Matrix
+        # ==================================================
+
+        TABLES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_file = (
+            TABLES_DIR
+            / f"wavelet_features_{split_name}.csv"
+        )
+
+        feature_df.to_csv(
+            output_file,
+            index=False
+        )
+
+        # ==================================================
+        # Feature Summary
+        # ==================================================
+
+        print("\n" + "-" * 70)
+
+        print(
+            f"Feature Matrix Shape : "
+            f"{feature_df.shape}"
+        )
+
+        print(
+            f"Total Features       : "
+            f"{feature_df.shape[1] - 1}"
+        )
+
+        print("-" * 70)
+
+        # ==================================================
+        # Visualizations
+        # ==================================================
+
+        self._create_visualizations(
+            feature_df,
+            sensor_columns,
+            split_name
+        )
+
+        print(
+            "\n✓ Wavelet Feature Extraction Completed"
+        )
+
+        print(
+            f"✓ Feature matrix saved:"
+        )
+
+        print(
+            f"  {output_file}"
+        )
+
+        return feature_df
+
+    # ======================================================
+    # Visualizations
+    # ======================================================
+
+    def _create_visualizations(
+        self,
+        feature_df,
+        sensor_columns,
+        split_name
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        # --------------------------------------------------
+        # Wavelet Energy
+        # --------------------------------------------------
+
+        energy_columns = [
+            column
+            for column in feature_df.columns
+            if column.endswith(
+                "_wavelet_energy"
+            )
+        ]
+
+        if energy_columns:
+
+            energy_values = (
+                feature_df[
+                    energy_columns
+                ]
+                .mean()
+                .sort_values(
+                    ascending=False
+                )
+            )
+
+            plt.figure(
+                figsize=(12, 6)
+            )
+
+            energy_values.plot(
+                kind="bar"
+            )
+
+            plt.title(
+                f"Mean Wavelet Energy "
+                f"by Sensor - "
+                f"{split_name.capitalize()}"
+            )
+
+            plt.xlabel("Sensor")
+
+            plt.ylabel(
+                "Mean Wavelet Energy"
+            )
+
+            plt.xticks(
+                rotation=45,
+                ha="right"
+            )
+
+            plt.grid(
+                axis="y",
+                alpha=0.3
+            )
+
+            plt.tight_layout()
+
+            plt.savefig(
+                FIGURES_DIR
+                / f"wavelet_energy_"
+                  f"{split_name}.png",
+                dpi=300,
+                bbox_inches="tight"
+            )
+
+            plt.close()
+
+        # --------------------------------------------------
+        # Wavelet Entropy
+        # --------------------------------------------------
+
+        entropy_columns = [
+            column
+            for column in feature_df.columns
+            if column.endswith(
+                "_wavelet_entropy"
+            )
+        ]
+
+        if entropy_columns:
+
+            entropy_values = (
+                feature_df[
+                    entropy_columns
+                ]
+                .mean()
+                .sort_values(
+                    ascending=False
+                )
+            )
+
+            plt.figure(
+                figsize=(12, 6)
+            )
+
+            entropy_values.plot(
+                kind="bar"
+            )
+
+            plt.title(
+                f"Mean Wavelet Entropy "
+                f"by Sensor - "
+                f"{split_name.capitalize()}"
+            )
+
+            plt.xlabel("Sensor")
+
+            plt.ylabel(
+                "Mean Wavelet Entropy"
+            )
+
+            plt.xticks(
+                rotation=45,
+                ha="right"
+            )
+
+            plt.grid(
+                axis="y",
+                alpha=0.3
+            )
+
+            plt.tight_layout()
+
+            plt.savefig(
+                FIGURES_DIR
+                / f"wavelet_entropy_"
+                  f"{split_name}.png",
+                dpi=300,
+                bbox_inches="tight"
+            )
+
+            plt.close()
+
+        # --------------------------------------------------
+        # Representative Decomposition
+        # --------------------------------------------------
+
+        if (
+            self._last_X is not None
+            and len(sensor_columns) > 0
+            and len(self._last_X) > 0
+        ):
+
+            sensor_index = 0
+
+            signal = self._last_X[
+                0,
+                :,
+                sensor_index
+            ]
+
+            wavelet = pywt.Wavelet(
+                self.wavelet
+            )
+
+            maximum_level = (
+                pywt.dwt_max_level(
+                    data_len=len(signal),
+                    filter_len=wavelet.dec_len
+                )
+            )
+
+            level = min(
+                self.level,
+                maximum_level
+            )
+
+            coefficients = pywt.wavedec(
+                signal,
+                self.wavelet,
+                level=level,
+                mode="symmetric"
+            )
+
+            plt.figure(
+                figsize=(12, 7)
+            )
+
+            for index, coefficient in enumerate(
+                coefficients
+            ):
+
+                plt.plot(
+                    coefficient,
+                    label=f"Coefficient {index}"
+                )
+
+            plt.title(
+                f"Wavelet Decomposition - "
+                f"{sensor_columns[0]} - "
+                f"{split_name.capitalize()}"
+            )
+
+            plt.xlabel(
+                "Coefficient Index"
+            )
+
+            plt.ylabel(
+                "Amplitude"
+            )
+
+            plt.legend()
+
+            plt.grid(
+                alpha=0.3
+            )
+
+            plt.tight_layout()
+
+            plt.savefig(
+                FIGURES_DIR
+                / f"wavelet_coefficients_"
+                  f"{split_name}.png",
+                dpi=300,
+                bbox_inches="tight"
+            )
+
+            plt.close()
+
+    # ======================================================
+    # Store Input
+    # ======================================================
+
+    def set_input(self, X):
+
+        self._last_X = X
+
+
+========================================
+FILE: src\features\windowing.py
+========================================
+
+"""
+Sliding Window Generator
+
+Generates engine-wise sequential windows for the NASA C-MAPSS
+dataset and stores metadata separately for train, validation,
+and test splits.
+"""
+
+import numpy as np
+import pandas as pd
+
+from configs.config import WINDOW_SIZE, TABLES_DIR
+
+
+class WindowGenerator:
+
+    def __init__(
+        self,
+        window_size=WINDOW_SIZE,
+        stride=1
+    ):
+        self.window_size = window_size
+        self.stride = stride
+
+    def generate(
+        self,
+        df,
+        split_name="dataset"
+    ):
+        """
+        Generate sliding windows independently for each engine.
+
+        Parameters
+        ----------
+        df : pandas.DataFrame
+            Dataset containing engine_id, cycle and RUL.
+
+        split_name : str
+            Name used when saving metadata.
+            Examples: train, validation, test.
+
+        Returns
+        -------
+        X : numpy.ndarray
+            Shape:
+            (samples, window_size, features)
+
+        y : numpy.ndarray
+            RUL target of the final timestep of each window.
+
+        metadata : pandas.DataFrame
+            Window-level metadata.
+        """
+
+        print("\n" + "=" * 70)
+        print(f"SLIDING WINDOW GENERATION - {split_name.upper()}")
+        print("=" * 70)
+
+        # --------------------------------------------------
+        # Features used inside each window
+        # --------------------------------------------------
+
+        excluded_columns = {
+            "engine_id",
+            "cycle",
+            "RUL",
+            "max_z_score",
+            "zscore_flag"
+        }
+
+        feature_columns = [
+            col
+            for col in df.columns
+            if col not in excluded_columns
+        ]
+
+        # --------------------------------------------------
+        # Validation
+        # --------------------------------------------------
+
+        required_columns = {
+            "engine_id",
+            "cycle",
+            "RUL"
+        }
+
+        missing_columns = (
+            required_columns
+            - set(df.columns)
+        )
+
+        if missing_columns:
+            raise ValueError(
+                f"Missing required columns: "
+                f"{sorted(missing_columns)}"
+            )
+
+        if len(feature_columns) == 0:
+            raise ValueError(
+                "No feature columns available "
+                "for window generation."
+            )
+
+        # --------------------------------------------------
+        # Storage
+        # --------------------------------------------------
+
+        X = []
+        y = []
+        metadata_rows = []
+
+        window_id = 0
+
+        engines = sorted(
+            df["engine_id"].unique()
+        )
+
+        print(
+            f"Engines      : {len(engines)}"
+        )
+
+        print(
+            f"Window Size  : {self.window_size}"
+        )
+
+        print(
+            f"Stride       : {self.stride}"
+        )
+
+        print(
+            f"Features     : {len(feature_columns)}"
+        )
+
+        # --------------------------------------------------
+        # Generate windows engine by engine
+        # --------------------------------------------------
+
+        for engine_id in engines:
+
+            engine_df = (
+                df[
+                    df["engine_id"] == engine_id
+                ]
+                .sort_values("cycle")
+                .reset_index(drop=True)
+            )
+
+            total_cycles = len(engine_df)
+
+            if total_cycles < self.window_size:
+                continue
+
+            for start in range(
+                0,
+                total_cycles - self.window_size + 1,
+                self.stride
+            ):
+
+                end = (
+                    start
+                    + self.window_size
+                )
+
+                window = engine_df.iloc[
+                    start:end
+                ]
+
+                # ------------------------------------------
+                # Input sequence
+                # ------------------------------------------
+
+                X.append(
+                    window[
+                        feature_columns
+                    ].to_numpy(
+                        dtype=np.float32
+                    )
+                )
+
+                # ------------------------------------------
+                # Target = RUL at final timestep
+                # ------------------------------------------
+
+                target_rul = float(
+                    window["RUL"].iloc[-1]
+                )
+
+                y.append(
+                    target_rul
+                )
+
+                # ------------------------------------------
+                # Metadata
+                # ------------------------------------------
+
+                metadata_rows.append(
+                    {
+                        "window_id": window_id,
+                        "engine_id": int(engine_id),
+                        "start_cycle": int(
+                            window["cycle"].iloc[0]
+                        ),
+                        "end_cycle": int(
+                            window["cycle"].iloc[-1]
+                        ),
+                        "target_rul": target_rul,
+                    }
+                )
+
+                window_id += 1
+
+        # --------------------------------------------------
+        # Convert to NumPy
+        # --------------------------------------------------
+
+        if len(X) == 0:
+            raise ValueError(
+                "No windows were generated. "
+                "Check window size and dataset length."
+            )
+
+        X = np.asarray(
+            X,
+            dtype=np.float32
+        )
+
+        y = np.asarray(
+            y,
+            dtype=np.float32
+        )
+
+        metadata = pd.DataFrame(
+            metadata_rows
+        )
+
+        # --------------------------------------------------
+        # Save metadata
+        # --------------------------------------------------
+
+        TABLES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        metadata_file = (
+            TABLES_DIR
+            / f"window_information_{split_name}.csv"
+        )
+
+        metadata.to_csv(
+            metadata_file,
+            index=False
+        )
+
+        # --------------------------------------------------
+        # Output information
+        # --------------------------------------------------
+
+        print(
+            f"\n✓ Window metadata saved:"
+        )
+
+        print(
+            f"  {metadata_file}"
+        )
+
+        print(
+            f"\nTotal Windows : {len(X)}"
+        )
+
+        print(
+            f"Feature Shape : {X.shape}"
+        )
+
+        print(
+            f"Target Shape  : {y.shape}"
+        )
+
+        print(
+            "\nFirst Window Shape:"
+        )
+
+        print(
+            X[0].shape
+        )
+
+        print(
+            "\nFirst Window Target:"
+        )
+
+        print(
+            y[0]
+        )
+
+        print(
+            "\nFirst Feature Vector:"
+        )
+
+        print(
+            X[0][0]
+        )
+
+        return X, y, metadata
+
+
+========================================
+FILE: src\statistics\zscore_detector.py
+========================================
+
+"""
+Statistical Anomaly Detection using Z-Score
+
+This module computes sensor-wise Z-scores,
+creates a statistical anomaly report,
+and adds only two useful features:
+    • max_z_score
+    • zscore_flag
+"""
+
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+import seaborn as sns
+
+
+class ZScoreDetector:
+
+    def __init__(self, threshold=3.0):
+
+        self.threshold = threshold
+
+    def detect(self, df: pd.DataFrame):
+
+        df = df.copy()
+
+        sensor_columns = [
+            c for c in df.columns
+            if c.startswith("sensor_")
+        ]
+
+        print("\n" + "=" * 70)
+        print("Z-SCORE STATISTICAL ANALYSIS")
+        print("=" * 70)
+
+        report = []
+
+        max_z = np.zeros(len(df))
+
+        anomaly_flag = np.zeros(len(df), dtype=int)
+
+        heatmap_matrix = []
+
+        # --------------------------------------------------
+        # Process each sensor independently
+        # --------------------------------------------------
+
+        for sensor in sensor_columns:
+
+            mean = df[sensor].mean()
+
+            std = df[sensor].std()
+
+            if std == 0:
+                z = np.zeros(len(df))
+            else:
+                z = np.abs((df[sensor] - mean) / std)
+
+            heatmap_matrix.append(z)
+
+            max_z = np.maximum(max_z, z)
+
+            anomaly_flag = np.where(
+                z > self.threshold,
+                1,
+                anomaly_flag
+            )
+
+            anomalies = int((z > self.threshold).sum())
+
+            report.append({
+                "Sensor": sensor,
+                "Mean": round(mean, 4),
+                "Std": round(std, 4),
+                "Max Z-Score": round(z.max(), 4),
+                "Anomalies": anomalies,
+                "Percentage": round(
+                    anomalies / len(df) * 100,
+                    3
+                )
+            })
+
+            print(
+                f"{sensor:<12}"
+                f"  Max Z = {z.max():6.2f}"
+                f"   Anomalies = {anomalies}"
+            )
+
+        # --------------------------------------------------
+        # Keep ONLY useful outputs
+        # --------------------------------------------------
+
+        df["max_z_score"] = max_z
+
+        df["zscore_flag"] = anomaly_flag
+
+        report_df = pd.DataFrame(report)
+
+        # --------------------------------------------------
+        # Console Summary
+        # --------------------------------------------------
+
+        print("\n" + "-" * 70)
+
+        print(
+            f"Total Statistical Anomalies : "
+            f"{df['zscore_flag'].sum()}"
+        )
+
+        print(
+            f"Overall Percentage          : "
+            f"{df['zscore_flag'].mean()*100:.2f}%"
+        )
+
+        print(
+            f"Maximum Z Score             : "
+            f"{df['max_z_score'].max():.2f}"
+        )
+
+        print("-" * 70)
+
+        # --------------------------------------------------
+        # Save Report
+        # --------------------------------------------------
+
+        tables = Path("output/tables")
+        tables.mkdir(parents=True, exist_ok=True)
+
+        report_df.to_csv(
+            tables / "zscore_report.csv",
+            index=False
+        )
+
+        # --------------------------------------------------
+        # Histogram
+        # --------------------------------------------------
+
+        figures = Path("output/figures")
+        figures.mkdir(parents=True, exist_ok=True)
+
+        plt.figure(figsize=(8,5))
+
+        plt.hist(
+            df["max_z_score"],
+            bins=50,
+            edgecolor="black"
+        )
+
+        plt.axvline(
+            self.threshold,
+            color="red",
+            linestyle="--",
+            linewidth=2,
+            label="Threshold"
+        )
+
+        plt.title("Maximum Z-Score Distribution")
+
+        plt.xlabel("Maximum Z-Score")
+
+        plt.ylabel("Frequency")
+
+        plt.legend()
+
+        plt.tight_layout()
+
+        plt.savefig(
+            figures / "zscore_distribution.png",
+            dpi=300
+        )
+
+        plt.close()
+
+        # --------------------------------------------------
+        # Heatmap
+        # --------------------------------------------------
+
+        plt.figure(figsize=(14,7))
+
+        sns.heatmap(
+            np.array(heatmap_matrix)[:, :300],
+            cmap="viridis",
+            cbar=True
+        )
+
+        plt.title(
+            "Sensor-wise Z-Score Heatmap"
+        )
+
+        plt.xlabel("Samples")
+
+        plt.ylabel("Sensors")
+
+        plt.tight_layout()
+
+        plt.savefig(
+            figures / "zscore_heatmap.png",
+            dpi=300
+        )
+
+        plt.close()
+
+        print("\n✓ Z-Score Report Saved")
+
+        print("✓ Distribution Plot Saved")
+
+        print("✓ Heatmap Saved")
+
+        return df
+
+
+========================================
+FILE: src\models\isolation_forest.py
+========================================
+
+"""
+Isolation Forest Anomaly Detection
+
+Research-grade implementation for the NASA C-MAPSS pipeline.
+
+Workflow:
+    Train       -> fit Isolation Forest
+    Validation  -> select anomaly threshold
+    Test        -> final evaluation
+
+The test set is never used for model fitting or threshold tuning.
+"""
+
+from pathlib import Path
+import time
+
+import joblib
+import numpy as np
+import pandas as pd
+
+import matplotlib.pyplot as plt
+
+from sklearn.ensemble import IsolationForest
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix,
+    roc_curve,
+)
+
+from configs.config import (
+    MODELS_DIR,
+    FIGURES_DIR,
+    TABLES_DIR,
+)
+
+
+class IsolationForestDetector:
+
+    def __init__(
+        self,
+        n_estimators=200,
+        max_samples="auto",
+        contamination="auto",
+        max_features=1.0,
+        random_state=42,
+        n_jobs=-1,
+    ):
+
+        self.model = IsolationForest(
+            n_estimators=n_estimators,
+            max_samples=max_samples,
+            contamination=contamination,
+            max_features=max_features,
+            random_state=random_state,
+            n_jobs=n_jobs,
+        )
+
+        self.threshold = None
+
+        self.feature_columns = None
+
+    # ======================================================
+    # Prepare Features
+    # ======================================================
+
+    @staticmethod
+    def prepare_features(df):
+
+        feature_columns = [
+            column
+            for column in df.columns
+            if column != "window_id"
+        ]
+
+        X = df[
+            feature_columns
+        ].replace(
+            [np.inf, -np.inf],
+            np.nan
+        )
+
+        X = X.fillna(
+            X.median()
+        )
+
+        return X, feature_columns
+
+    # ======================================================
+    # Ground-Truth Label
+    # ======================================================
+
+    @staticmethod
+    def create_rul_labels(
+        metadata,
+        rul_threshold=30
+    ):
+        """
+        Creates evaluation labels from RUL.
+
+        Label definition:
+
+            0 -> healthy / non-critical
+            1 -> degraded / critical
+
+        A window is considered degraded when its target
+        RUL is <= rul_threshold.
+
+        This label is used ONLY for evaluation.
+
+        It is NOT provided to the Isolation Forest.
+        """
+
+        if "target_rul" not in metadata.columns:
+            raise ValueError(
+                "metadata must contain "
+                "'target_rul'."
+            )
+
+        labels = (
+            metadata["target_rul"]
+            <= rul_threshold
+        ).astype(int)
+
+        return labels.to_numpy()
+
+    # ======================================================
+    # Train
+    # ======================================================
+
+    def fit(
+        self,
+        wavelet_train
+    ):
+
+        print("\n" + "=" * 70)
+        print("ISOLATION FOREST TRAINING")
+        print("=" * 70)
+
+        X_train, feature_columns = (
+            self.prepare_features(
+                wavelet_train
+            )
+        )
+
+        self.feature_columns = (
+            feature_columns
+        )
+
+        print(
+            f"Training Samples : "
+            f"{X_train.shape[0]}"
+        )
+
+        print(
+            f"Features         : "
+            f"{X_train.shape[1]}"
+        )
+
+        start_time = time.perf_counter()
+
+        self.model.fit(
+            X_train
+        )
+
+        training_time = (
+            time.perf_counter()
+            - start_time
+        )
+
+        print(
+            f"Training Time    : "
+            f"{training_time:.4f} seconds"
+        )
+
+        # Save trained model
+        MODELS_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        model_path = (
+            MODELS_DIR
+            / "isolation_forest.pkl"
+        )
+
+        joblib.dump(
+            self.model,
+            model_path
+        )
+
+        print(
+            f"✓ Model saved:"
+            f"\n  {model_path}"
+        )
+
+        return training_time
+
+    # ======================================================
+    # Anomaly Score
+    # ======================================================
+
+    def anomaly_scores(
+        self,
+        wavelet_df
+    ):
+        """
+        Isolation Forest's decision_function:
+            higher -> more normal
+
+        We convert it to:
+            higher -> more anomalous
+        """
+
+        X, _ = self.prepare_features(
+            wavelet_df
+        )
+
+        scores = -self.model.decision_function(
+            X
+        )
+
+        return scores
+
+    # ======================================================
+    # Threshold Selection
+    # ======================================================
+
+    def select_threshold(
+        self,
+        validation_scores,
+        validation_labels
+    ):
+        """
+        Select the threshold using validation data only.
+
+        The selected threshold maximizes F1 score.
+        """
+
+        print("\n" + "=" * 70)
+        print("ISOLATION FOREST THRESHOLD SELECTION")
+        print("=" * 70)
+
+        unique_scores = np.sort(
+            np.unique(
+                validation_scores
+            )
+        )
+
+        best_threshold = None
+        best_f1 = -1.0
+
+        best_precision = 0.0
+        best_recall = 0.0
+
+        for threshold in unique_scores:
+
+            predictions = (
+                validation_scores
+                >= threshold
+            ).astype(int)
+
+            f1 = f1_score(
+                validation_labels,
+                predictions,
+                zero_division=0
+            )
+
+            if f1 > best_f1:
+
+                best_f1 = f1
+
+                best_threshold = (
+                    threshold
+                )
+
+                best_precision = (
+                    precision_score(
+                        validation_labels,
+                        predictions,
+                        zero_division=0
+                    )
+                )
+
+                best_recall = (
+                    recall_score(
+                        validation_labels,
+                        predictions,
+                        zero_division=0
+                    )
+                )
+
+        self.threshold = (
+            best_threshold
+        )
+
+        print(
+            f"Selected Threshold : "
+            f"{self.threshold:.6f}"
+        )
+
+        print(
+            f"Validation F1      : "
+            f"{best_f1:.4f}"
+        )
+
+        print(
+            f"Validation Precision: "
+            f"{best_precision:.4f}"
+        )
+
+        print(
+            f"Validation Recall   : "
+            f"{best_recall:.4f}"
+        )
+
+        return self.threshold
+
+    # ======================================================
+    # Prediction
+    # ======================================================
+
+    def predict(
+        self,
+        wavelet_df
+    ):
+
+        if self.threshold is None:
+            raise RuntimeError(
+                "Threshold has not been selected."
+            )
+
+        scores = self.anomaly_scores(
+            wavelet_df
+        )
+
+        predictions = (
+            scores >= self.threshold
+        ).astype(int)
+
+        return predictions, scores
+
+    # ======================================================
+    # Evaluation
+    # ======================================================
+
+    def evaluate(
+        self,
+        labels,
+        predictions,
+        scores,
+        split_name
+    ):
+
+        accuracy = accuracy_score(
+            labels,
+            predictions
+        )
+
+        precision = precision_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        recall = recall_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        f1 = f1_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        # ROC-AUC requires both classes.
+        if len(np.unique(labels)) == 2:
+            roc_auc = roc_auc_score(
+                labels,
+                scores
+            )
+        else:
+            roc_auc = np.nan
+
+        matrix = confusion_matrix(
+            labels,
+            predictions
+        )
+
+        results = {
+            "model": "Isolation Forest",
+            "split": split_name,
+            "accuracy": accuracy,
+            "precision": precision,
+            "recall": recall,
+            "f1_score": f1,
+            "roc_auc": roc_auc,
+            "threshold": self.threshold,
+            "samples": len(labels),
+            "actual_anomalies": int(
+                np.sum(labels)
+            ),
+            "predicted_anomalies": int(
+                np.sum(predictions)
+            ),
+        }
+
+        print("\n" + "-" * 70)
+        print(
+            f"ISOLATION FOREST - "
+            f"{split_name.upper()}"
+        )
+        print("-" * 70)
+
+        print(
+            f"Accuracy  : {accuracy:.4f}"
+        )
+
+        print(
+            f"Precision : {precision:.4f}"
+        )
+
+        print(
+            f"Recall    : {recall:.4f}"
+        )
+
+        print(
+            f"F1 Score  : {f1:.4f}"
+        )
+
+        print(
+            f"ROC-AUC   : {roc_auc:.4f}"
+        )
+
+        print("\nConfusion Matrix:")
+
+        print(matrix)
+
+        return results
+
+    # ======================================================
+    # Save Results
+    # ======================================================
+
+    @staticmethod
+    def save_results(
+        results
+    ):
+
+        TABLES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_file = (
+            TABLES_DIR
+            / "isolation_forest_results.csv"
+        )
+
+        new_results = pd.DataFrame(
+            [results]
+        )
+
+        if output_file.exists():
+
+            old_results = pd.read_csv(
+                output_file
+            )
+
+            new_results = pd.concat(
+                [
+                    old_results,
+                    new_results
+                ],
+                ignore_index=True
+            )
+
+        new_results.to_csv(
+            output_file,
+            index=False
+        )
+
+        print(
+            f"\n✓ Results saved:"
+            f"\n  {output_file}"
+        )
+
+    # ======================================================
+    # Confusion Matrix Plot
+    # ======================================================
+
+    @staticmethod
+    def plot_confusion_matrix(
+        labels,
+        predictions,
+        split_name
+    ):
+
+        matrix = confusion_matrix(
+            labels,
+            predictions
+        )
+
+        plt.figure(
+            figsize=(6, 5)
+        )
+
+        plt.imshow(
+            matrix
+        )
+
+        plt.title(
+            f"Isolation Forest "
+            f"Confusion Matrix - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.xlabel(
+            "Predicted Label"
+        )
+
+        plt.ylabel(
+            "Actual Label"
+        )
+
+        plt.xticks(
+            [0, 1],
+            ["Normal", "Anomaly"]
+        )
+
+        plt.yticks(
+            [0, 1],
+            ["Normal", "Anomaly"]
+        )
+
+        for i in range(2):
+
+            for j in range(2):
+
+                plt.text(
+                    j,
+                    i,
+                    matrix[i, j],
+                    ha="center",
+                    va="center"
+                )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"isolation_forest_confusion_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # ROC Curve
+    # ======================================================
+
+    @staticmethod
+    def plot_roc_curve(
+        labels,
+        scores,
+        split_name
+    ):
+
+        if len(
+            np.unique(labels)
+        ) < 2:
+
+            print(
+                "⚠ ROC curve skipped: "
+                "only one class present."
+            )
+
+            return
+
+        fpr, tpr, _ = roc_curve(
+            labels,
+            scores
+        )
+
+        auc = roc_auc_score(
+            labels,
+            scores
+        )
+
+        plt.figure(
+            figsize=(7, 6)
+        )
+
+        plt.plot(
+            fpr,
+            tpr,
+            label=f"ROC-AUC = {auc:.4f}"
+        )
+
+        plt.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--"
+        )
+
+        plt.xlabel(
+            "False Positive Rate"
+        )
+
+        plt.ylabel(
+            "True Positive Rate"
+        )
+
+        plt.title(
+            f"Isolation Forest ROC Curve - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"isolation_forest_roc_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # Anomaly Score Distribution
+    # ======================================================
+
+    @staticmethod
+    def plot_score_distribution(
+        scores,
+        labels,
+        split_name,
+        threshold
+    ):
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        normal_scores = scores[
+            labels == 0
+        ]
+
+        anomaly_scores = scores[
+            labels == 1
+        ]
+
+        plt.hist(
+            normal_scores,
+            bins=40,
+            alpha=0.6,
+            label="Normal"
+        )
+
+        plt.hist(
+            anomaly_scores,
+            bins=40,
+            alpha=0.6,
+            label="Anomaly"
+        )
+
+        plt.axvline(
+            threshold,
+            linestyle="--",
+            linewidth=2,
+            label="Decision Threshold"
+        )
+
+        plt.xlabel(
+            "Isolation Forest Anomaly Score"
+        )
+
+        plt.ylabel(
+            "Number of Windows"
+        )
+
+        plt.title(
+            f"Isolation Forest Anomaly "
+            f"Score Distribution - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"isolation_forest_score_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # Inference Time
+    # ======================================================
+
+    def measure_inference_time(
+        self,
+        wavelet_df
+    ):
+
+        X, _ = self.prepare_features(
+            wavelet_df
+        )
+
+        start_time = time.perf_counter()
+
+        self.model.decision_function(
+            X
+        )
+
+        elapsed = (
+            time.perf_counter()
+            - start_time
+        )
+
+        samples = len(X)
+
+        milliseconds_per_sample = (
+            elapsed
+            / samples
+            * 1000
+        )
+
+        print("\n" + "-" * 70)
+
+        print(
+            "INFERENCE PERFORMANCE"
+        )
+
+        print("-" * 70)
+
+        print(
+            f"Total Samples       : "
+            f"{samples}"
+        )
+
+        print(
+            f"Total Inference Time: "
+            f"{elapsed:.6f} seconds"
+        )
+
+        print(
+            f"Time per Window     : "
+            f"{milliseconds_per_sample:.6f} ms"
+        )
+
+        return {
+            "total_inference_time_seconds":
+                elapsed,
+            "milliseconds_per_window":
+                milliseconds_per_sample,
+        }
+
+
+========================================
+FILE: src\models\autoencoder.py
+========================================
+
+"""
+Dense Autoencoder for Sensor Anomaly Detection
+
+Research pipeline:
+
+Training
+    Healthy training windows
+        ↓
+    Autoencoder
+        ↓
+    Reconstruction error
+
+Validation
+    Reconstruction errors
+        ↓
+    Threshold selection
+
+Test
+    Fixed threshold
+        ↓
+    Final anomaly detection metrics
+"""
+
+import time
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix,
+    roc_curve,
+)
+
+from tensorflow.keras.models import Model
+from tensorflow.keras.layers import (
+    Input,
+    Dense,
+)
+from tensorflow.keras.callbacks import EarlyStopping
+from tensorflow.keras.optimizers import Adam
+
+from configs.config import (
+    MODELS_DIR,
+    FIGURES_DIR,
+    TABLES_DIR,
+)
+
+
+class AutoencoderDetector:
+
+    def __init__(
+        self,
+        input_dim,
+        encoding_dim=64,
+        learning_rate=0.001,
+        batch_size=128,
+        epochs=50,
+    ):
+
+        self.input_dim = input_dim
+        self.encoding_dim = encoding_dim
+        self.learning_rate = learning_rate
+        self.batch_size = batch_size
+        self.epochs = epochs
+
+        self.model = None
+        self.threshold = None
+
+    # ======================================================
+    # BUILD MODEL
+    # ======================================================
+
+    def build_model(self):
+
+        inputs = Input(
+            shape=(self.input_dim,)
+        )
+
+        # Encoder
+        encoded = Dense(
+            128,
+            activation="relu",
+            name="encoder_dense_1"
+        )(inputs)
+
+        encoded = Dense(
+            self.encoding_dim,
+            activation="relu",
+            name="latent_representation"
+        )(encoded)
+
+        # Decoder
+        decoded = Dense(
+            128,
+            activation="relu",
+            name="decoder_dense_1"
+        )(encoded)
+
+        outputs = Dense(
+            self.input_dim,
+            activation="linear",
+            name="reconstruction"
+        )(decoded)
+
+        self.model = Model(
+            inputs,
+            outputs
+        )
+
+        optimizer = Adam(
+            learning_rate=self.learning_rate
+        )
+
+        self.model.compile(
+            optimizer=optimizer,
+            loss="mse"
+        )
+
+        print("\n" + "=" * 70)
+        print("DENSE AUTOENCODER ARCHITECTURE")
+        print("=" * 70)
+
+        self.model.summary()
+
+        return self.model
+
+    # ======================================================
+    # TRAIN
+    # ======================================================
+
+    def fit(
+        self,
+        X_train_healthy,
+        X_validation_healthy
+    ):
+
+        if self.model is None:
+            self.build_model()
+
+        print("\n" + "=" * 70)
+        print("DENSE AUTOENCODER TRAINING")
+        print("=" * 70)
+
+        print(
+            f"Healthy Training Samples   : "
+            f"{len(X_train_healthy)}"
+        )
+
+        print(
+            f"Healthy Validation Samples : "
+            f"{len(X_validation_healthy)}"
+        )
+
+        early_stopping = EarlyStopping(
+            monitor="val_loss",
+            patience=8,
+            restore_best_weights=True,
+            verbose=1,
+        )
+
+        start_time = time.perf_counter()
+
+        history = self.model.fit(
+            X_train_healthy,
+            X_train_healthy,
+            validation_data=(
+                X_validation_healthy,
+                X_validation_healthy,
+            ),
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+            shuffle=True,
+            callbacks=[
+                early_stopping
+            ],
+            verbose=1,
+        )
+
+        training_time = (
+            time.perf_counter()
+            - start_time
+        )
+
+        print(
+            f"\nTraining Time : "
+            f"{training_time:.4f} seconds"
+        )
+
+        return history, training_time
+
+    # ======================================================
+    # RECONSTRUCTION ERROR
+    # ======================================================
+
+    def reconstruction_errors(
+        self,
+        X
+    ):
+
+        reconstructed = self.model.predict(
+            X,
+            batch_size=self.batch_size,
+            verbose=0,
+        )
+
+        errors = np.mean(
+            np.square(
+                X - reconstructed
+            ),
+            axis=1
+        )
+
+        return errors
+
+    # ======================================================
+    # THRESHOLD SELECTION
+    # ======================================================
+
+    def select_threshold(
+        self,
+        validation_errors,
+        validation_labels
+    ):
+
+        print("\n" + "=" * 70)
+        print("AUTOENCODER THRESHOLD SELECTION")
+        print("=" * 70)
+
+        candidate_thresholds = np.unique(
+            np.percentile(
+                validation_errors,
+                np.linspace(
+                    50,
+                    99.9,
+                    500
+                )
+            )
+        )
+
+        best_threshold = None
+        best_f1 = -1.0
+
+        best_precision = 0.0
+        best_recall = 0.0
+
+        for threshold in candidate_thresholds:
+
+            predictions = (
+                validation_errors
+                >= threshold
+            ).astype(int)
+
+            current_f1 = f1_score(
+                validation_labels,
+                predictions,
+                zero_division=0
+            )
+
+            if current_f1 > best_f1:
+
+                best_f1 = current_f1
+
+                best_threshold = (
+                    threshold
+                )
+
+                best_precision = (
+                    precision_score(
+                        validation_labels,
+                        predictions,
+                        zero_division=0
+                    )
+                )
+
+                best_recall = (
+                    recall_score(
+                        validation_labels,
+                        predictions,
+                        zero_division=0
+                    )
+                )
+
+        self.threshold = (
+            best_threshold
+        )
+
+        print(
+            f"Selected Threshold : "
+            f"{self.threshold:.8f}"
+        )
+
+        print(
+            f"Validation F1      : "
+            f"{best_f1:.4f}"
+        )
+
+        print(
+            f"Validation Precision: "
+            f"{best_precision:.4f}"
+        )
+
+        print(
+            f"Validation Recall   : "
+            f"{best_recall:.4f}"
+        )
+
+        return self.threshold
+
+    # ======================================================
+    # PREDICT
+    # ======================================================
+
+    def predict(
+        self,
+        X
+    ):
+
+        if self.threshold is None:
+            raise RuntimeError(
+                "Threshold has not been selected."
+            )
+
+        errors = self.reconstruction_errors(
+            X
+        )
+
+        predictions = (
+            errors >= self.threshold
+        ).astype(int)
+
+        return predictions, errors
+
+    # ======================================================
+    # EVALUATION
+    # ======================================================
+
+    def evaluate(
+        self,
+        labels,
+        predictions,
+        errors,
+        split_name
+    ):
+
+        accuracy = accuracy_score(
+            labels,
+            predictions
+        )
+
+        precision = precision_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        recall = recall_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        f1 = f1_score(
+            labels,
+            predictions,
+            zero_division=0
+        )
+
+        if len(
+            np.unique(labels)
+        ) == 2:
+
+            roc_auc = roc_auc_score(
+                labels,
+                errors
+            )
+
+        else:
+
+            roc_auc = np.nan
+
+        matrix = confusion_matrix(
+            labels,
+            predictions
+        )
+
+        results = {
+            "model": "Dense Autoencoder",
+            "split": split_name,
+            "accuracy": accuracy,
+            "precision": precision,
+            "recall": recall,
+            "f1_score": f1,
+            "roc_auc": roc_auc,
+            "threshold": self.threshold,
+            "samples": len(labels),
+            "actual_anomalies": int(
+                np.sum(labels)
+            ),
+            "predicted_anomalies": int(
+                np.sum(predictions)
+            ),
+        }
+
+        print("\n" + "-" * 70)
+        print(
+            f"DENSE AUTOENCODER - "
+            f"{split_name.upper()}"
+        )
+        print("-" * 70)
+
+        print(
+            f"Accuracy  : {accuracy:.4f}"
+        )
+
+        print(
+            f"Precision : {precision:.4f}"
+        )
+
+        print(
+            f"Recall    : {recall:.4f}"
+        )
+
+        print(
+            f"F1 Score  : {f1:.4f}"
+        )
+
+        print(
+            f"ROC-AUC   : {roc_auc:.4f}"
+        )
+
+        print(
+            "\nConfusion Matrix:"
+        )
+
+        print(matrix)
+
+        return results
+
+    # ======================================================
+    # SAVE MODEL
+    # ======================================================
+
+    def save_model(self):
+
+        output_dir = (
+            MODELS_DIR
+            / "autoencoder"
+        )
+
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        model_path = (
+            output_dir
+            / "autoencoder.keras"
+        )
+
+        self.model.save(
+            model_path
+        )
+
+        print(
+            f"\n✓ Autoencoder saved:"
+            f"\n  {model_path}"
+        )
+
+    # ======================================================
+    # SAVE RESULTS
+    # ======================================================
+
+    @staticmethod
+    def save_results(
+        results
+    ):
+
+        output_dir = (
+            TABLES_DIR
+            / "autoencoder"
+        )
+
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        output_file = (
+            output_dir
+            / "results.csv"
+        )
+
+        new_results = pd.DataFrame(
+            [results]
+        )
+
+        if output_file.exists():
+
+            old_results = pd.read_csv(
+                output_file
+            )
+
+            new_results = pd.concat(
+                [
+                    old_results,
+                    new_results
+                ],
+                ignore_index=True
+            )
+
+        new_results.to_csv(
+            output_file,
+            index=False
+        )
+
+        print(
+            f"\n✓ Results saved:"
+            f"\n  {output_file}"
+        )
+
+    # ======================================================
+    # TRAINING HISTORY PLOT
+    # ======================================================
+
+    @staticmethod
+    def plot_training_history(
+        history
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        plt.plot(
+            history.history["loss"],
+            label="Training Loss"
+        )
+
+        plt.plot(
+            history.history["val_loss"],
+            label="Validation Loss"
+        )
+
+        plt.xlabel(
+            "Epoch"
+        )
+
+        plt.ylabel(
+            "MSE Loss"
+        )
+
+        plt.title(
+            "Autoencoder Training History"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / "autoencoder_training_history.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # RECONSTRUCTION ERROR PLOT
+    # ======================================================
+
+    @staticmethod
+    def plot_error_distribution(
+        errors,
+        labels,
+        threshold,
+        split_name
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True
+        )
+
+        normal_errors = errors[
+            labels == 0
+        ]
+
+        anomaly_errors = errors[
+            labels == 1
+        ]
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        plt.hist(
+            normal_errors,
+            bins=50,
+            alpha=0.6,
+            label="Normal"
+        )
+
+        plt.hist(
+            anomaly_errors,
+            bins=50,
+            alpha=0.6,
+            label="Degraded"
+        )
+
+        plt.axvline(
+            threshold,
+            linestyle="--",
+            linewidth=2,
+            label="Decision Threshold"
+        )
+
+        plt.xlabel(
+            "Reconstruction Error"
+        )
+
+        plt.ylabel(
+            "Number of Windows"
+        )
+
+        plt.title(
+            f"Autoencoder Reconstruction "
+            f"Error - {split_name.capitalize()}"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"autoencoder_reconstruction_"
+              f"error_{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # CONFUSION MATRIX
+    # ======================================================
+
+    @staticmethod
+    def plot_confusion_matrix(
+        labels,
+        predictions,
+        split_name
+    ):
+
+        matrix = confusion_matrix(
+            labels,
+            predictions
+        )
+
+        plt.figure(
+            figsize=(6, 5)
+        )
+
+        plt.imshow(
+            matrix
+        )
+
+        plt.title(
+            f"Autoencoder Confusion Matrix - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.xlabel(
+            "Predicted Label"
+        )
+
+        plt.ylabel(
+            "Actual Label"
+        )
+
+        plt.xticks(
+            [0, 1],
+            ["Normal", "Degraded"]
+        )
+
+        plt.yticks(
+            [0, 1],
+            ["Normal", "Degraded"]
+        )
+
+        for i in range(2):
+
+            for j in range(2):
+
+                plt.text(
+                    j,
+                    i,
+                    matrix[i, j],
+                    ha="center",
+                    va="center"
+                )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"autoencoder_confusion_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # ROC CURVE
+    # ======================================================
+
+    @staticmethod
+    def plot_roc_curve(
+        labels,
+        errors,
+        split_name
+    ):
+
+        if len(
+            np.unique(labels)
+        ) < 2:
+
+            return
+
+        fpr, tpr, _ = roc_curve(
+            labels,
+            errors
+        )
+
+        auc = roc_auc_score(
+            labels,
+            errors
+        )
+
+        plt.figure(
+            figsize=(7, 6)
+        )
+
+        plt.plot(
+            fpr,
+            tpr,
+            label=f"ROC-AUC = {auc:.4f}"
+        )
+
+        plt.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--"
+        )
+
+        plt.xlabel(
+            "False Positive Rate"
+        )
+
+        plt.ylabel(
+            "True Positive Rate"
+        )
+
+        plt.title(
+            f"Autoencoder ROC Curve - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"autoencoder_roc_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight"
+        )
+
+        plt.close()
+
+    # ======================================================
+    # INFERENCE TIME
+    # ======================================================
+
+    def measure_inference_time(
+        self,
+        X
+    ):
+
+        start_time = time.perf_counter()
+
+        self.model.predict(
+            X,
+            batch_size=self.batch_size,
+            verbose=0
+        )
+
+        elapsed = (
+            time.perf_counter()
+            - start_time
+        )
+
+        samples = len(X)
+
+        milliseconds_per_sample = (
+            elapsed
+            / samples
+            * 1000
+        )
+
+        print("\n" + "-" * 70)
+        print(
+            "AUTOENCODER INFERENCE PERFORMANCE"
+        )
+        print("-" * 70)
+
+        print(
+            f"Total Samples       : "
+            f"{samples}"
+        )
+
+        print(
+            f"Total Inference Time: "
+            f"{elapsed:.6f} seconds"
+        )
+
+        print(
+            f"Time per Window     : "
+            f"{milliseconds_per_sample:.6f} ms"
+        )
+
+        return {
+            "total_inference_time_seconds":
+                elapsed,
+            "milliseconds_per_window":
+                milliseconds_per_sample,
+        }
+
+
+========================================
+FILE: src\models\fault_classifier.py
+========================================
+
+
+
+========================================
+FILE: src\models\fault_fusion.py
+========================================
+
+"""
+Fault Score Fusion
+==================
+
+Research-grade fusion of:
+    1. Isolation Forest anomaly score
+    2. Dense Autoencoder reconstruction error
+
+Features
+--------
+- Robust validation-based score calibration
+- Validation-only fusion-weight optimization
+- Validation-only threshold selection
+- Final test evaluation without test-set tuning
+- Accuracy, Precision, Recall, F1 and ROC-AUC
+- Confusion matrix, ROC and score-distribution figures
+- Inference-time measurement
+- Raw and normalized score saving
+
+Research Protocol
+-----------------
+TRAIN:
+    Models are trained using training data.
+
+VALIDATION:
+    Score calibration parameters are estimated.
+    Fusion weights are optimized.
+    Fusion threshold is selected.
+
+TEST:
+    Validation calibration, weight and threshold are frozen.
+    Test data is used only for final evaluation.
+
+Important
+---------
+No test labels are used for:
+    - score calibration
+    - fusion-weight selection
+    - threshold selection
+"""
+
+from pathlib import Path
+import time
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.metrics import (
+    accuracy_score,
+    precision_score,
+    recall_score,
+    f1_score,
+    roc_auc_score,
+    confusion_matrix,
+    roc_curve,
+)
+
+
+class FaultScoreFusion:
+
+    def __init__(
+        self,
+        isolation_weight=0.5,
+        autoencoder_weight=0.5,
+        weight_step=0.05,
+        calibration_low=1.0,
+        calibration_high=99.0,
+    ):
+        """
+        Parameters
+        ----------
+        isolation_weight : float
+            Initial Isolation Forest weight.
+
+        autoencoder_weight : float
+            Initial Autoencoder weight.
+
+        weight_step : float
+            Step used during validation-based weight search.
+
+        calibration_low : float
+            Lower percentile used for robust score calibration.
+
+        calibration_high : float
+            Upper percentile used for robust score calibration.
+
+        Notes
+        -----
+        The initial weights are used only as defaults.
+        During the proposed experiment, optimize_weights()
+        searches for the best weight combination using
+        validation data only.
+        """
+
+        if isolation_weight < 0:
+            raise ValueError(
+                "Isolation Forest weight cannot be negative."
+            )
+
+        if autoencoder_weight < 0:
+            raise ValueError(
+                "Autoencoder weight cannot be negative."
+            )
+
+        total = (
+            isolation_weight
+            + autoencoder_weight
+        )
+
+        if total <= 0:
+            raise ValueError(
+                "Fusion weights must have a positive sum."
+            )
+
+        self.isolation_weight = (
+            isolation_weight / total
+        )
+
+        self.autoencoder_weight = (
+            autoencoder_weight / total
+        )
+
+        self.weight_step = float(
+            weight_step
+        )
+
+        if not (0 < self.weight_step <= 1):
+            raise ValueError(
+                "weight_step must be in (0, 1]."
+            )
+
+        if not (
+            0 <= calibration_low < calibration_high <= 100
+        ):
+            raise ValueError(
+                "Invalid calibration percentiles."
+            )
+
+        self.calibration_low = (
+            float(calibration_low)
+        )
+
+        self.calibration_high = (
+            float(calibration_high)
+        )
+
+        # Calibration parameters learned from validation only.
+        self.isolation_low = None
+        self.isolation_high = None
+
+        self.autoencoder_low = None
+        self.autoencoder_high = None
+
+        self.threshold = None
+
+        # Store validation optimization information.
+        self.best_validation_f1 = None
+        self.best_validation_precision = None
+        self.best_validation_recall = None
+
+    # ======================================================
+    # ROBUST SCORE CALIBRATION
+    # ======================================================
+
+    @staticmethod
+    def _robust_parameters(
+        scores,
+        low_percentile,
+        high_percentile,
+    ):
+        """
+        Calculate robust lower/upper score bounds.
+
+        Parameters are estimated only from the supplied
+        validation scores.
+
+        Extreme observations outside these limits are clipped.
+        """
+
+        scores = np.asarray(
+            scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        if len(scores) == 0:
+            raise ValueError(
+                "Cannot calibrate empty score array."
+            )
+
+        low = np.percentile(
+            scores,
+            low_percentile,
+        )
+
+        high = np.percentile(
+            scores,
+            high_percentile,
+        )
+
+        # Prevent division by zero for constant scores.
+        if np.isclose(
+            high,
+            low,
+        ):
+            high = low + 1e-12
+
+        return (
+            float(low),
+            float(high),
+        )
+
+    @staticmethod
+    def _apply_calibration(
+        scores,
+        low,
+        high,
+    ):
+        """
+        Map anomaly scores to [0, 1] using fixed
+        validation-derived calibration parameters.
+        """
+
+        scores = np.asarray(
+            scores,
+            dtype=np.float64,
+        )
+
+        normalized = (
+            scores - low
+        ) / (
+            high - low
+        )
+
+        normalized = np.clip(
+            normalized,
+            0.0,
+            1.0,
+        )
+
+        return normalized
+
+    def fit_scaler(
+        self,
+        isolation_scores,
+        autoencoder_errors,
+    ):
+        """
+        Fit robust score calibration using VALIDATION data only.
+
+        Unlike MinMaxScaler, percentile calibration is less
+        sensitive to extreme validation observations.
+
+        No labels are required.
+        """
+
+        isolation_scores = np.asarray(
+            isolation_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        autoencoder_errors = np.asarray(
+            autoencoder_errors,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        if len(isolation_scores) != len(
+            autoencoder_errors
+        ):
+            raise ValueError(
+                "Isolation Forest scores and "
+                "Autoencoder errors must have "
+                "the same number of samples."
+            )
+
+        (
+            self.isolation_low,
+            self.isolation_high,
+        ) = self._robust_parameters(
+            isolation_scores,
+            self.calibration_low,
+            self.calibration_high,
+        )
+
+        (
+            self.autoencoder_low,
+            self.autoencoder_high,
+        ) = self._robust_parameters(
+            autoencoder_errors,
+            self.calibration_low,
+            self.calibration_high,
+        )
+
+        print("\n" + "=" * 70)
+        print("FUSION SCORE CALIBRATION")
+        print("=" * 70)
+
+        print(
+            f"Isolation Forest calibration : "
+            f"{self.isolation_low:.8f} "
+            f"to "
+            f"{self.isolation_high:.8f}"
+        )
+
+        print(
+            f"Autoencoder calibration      : "
+            f"{self.autoencoder_low:.8f} "
+            f"to "
+            f"{self.autoencoder_high:.8f}"
+        )
+
+        print(
+            "\n✓ Calibration parameters learned "
+            "from validation data only."
+        )
+
+        return self
+
+    def transform_scores(
+        self,
+        isolation_scores,
+        autoencoder_errors,
+    ):
+        """
+        Apply validation-derived score calibration.
+
+        No fitting occurs here.
+
+        This method can therefore safely be used on:
+            - validation data
+            - test data
+            - deployment/inference data
+        """
+
+        if (
+            self.isolation_low is None
+            or self.isolation_high is None
+            or self.autoencoder_low is None
+            or self.autoencoder_high is None
+        ):
+            raise RuntimeError(
+                "Calibration parameters have not been fitted. "
+                "Call fit_scaler() first."
+            )
+
+        isolation_scores = np.asarray(
+            isolation_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        autoencoder_errors = np.asarray(
+            autoencoder_errors,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        if len(isolation_scores) != len(
+            autoencoder_errors
+        ):
+            raise ValueError(
+                "Isolation Forest scores and "
+                "Autoencoder errors must have "
+                "the same number of samples."
+            )
+
+        isolation_normalized = (
+            self._apply_calibration(
+                isolation_scores,
+                self.isolation_low,
+                self.isolation_high,
+            )
+        )
+
+        autoencoder_normalized = (
+            self._apply_calibration(
+                autoencoder_errors,
+                self.autoencoder_low,
+                self.autoencoder_high,
+            )
+        )
+
+        return (
+            isolation_normalized,
+            autoencoder_normalized,
+        )
+
+    # ======================================================
+    # FUSION SCORE
+    # ======================================================
+
+    def fuse_scores(
+        self,
+        isolation_scores,
+        autoencoder_errors,
+    ):
+        """
+        Generate weighted anomaly score.
+
+        Higher score = more anomalous.
+        """
+
+        isolation_scores = np.asarray(
+            isolation_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        autoencoder_errors = np.asarray(
+            autoencoder_errors,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        if len(isolation_scores) != len(
+            autoencoder_errors
+        ):
+            raise ValueError(
+                "Fusion inputs must have equal length."
+            )
+
+        fused = (
+            self.isolation_weight
+            * isolation_scores
+            +
+            self.autoencoder_weight
+            * autoencoder_errors
+        )
+
+        return fused
+
+    # ======================================================
+    # VALIDATION WEIGHT OPTIMIZATION
+    # ======================================================
+
+    def optimize_weights(
+        self,
+        isolation_scores,
+        autoencoder_scores,
+        validation_labels,
+    ):
+        """
+        Optimize Isolation Forest / Autoencoder weights
+        using VALIDATION data only.
+
+        For every candidate weight:
+
+            fused =
+                w_IF * IF_score
+                +
+                w_AE * AE_score
+
+        The threshold for that candidate is selected using
+        validation F1.
+
+        The best validation-F1 configuration is retained.
+
+        IMPORTANT
+        ---------
+        Test data is never used by this method.
+        """
+
+        isolation_scores = np.asarray(
+            isolation_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        autoencoder_scores = np.asarray(
+            autoencoder_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        validation_labels = np.asarray(
+            validation_labels,
+            dtype=int,
+        ).reshape(-1)
+
+        if not (
+            len(isolation_scores)
+            == len(autoencoder_scores)
+            == len(validation_labels)
+        ):
+            raise ValueError(
+                "All validation arrays must have "
+                "the same length."
+            )
+
+        print("\n" + "=" * 70)
+        print("VALIDATION-BASED FUSION WEIGHT OPTIMIZATION")
+        print("=" * 70)
+
+        print(
+            f"Weight Search Step : "
+            f"{self.weight_step:.2f}"
+        )
+
+        best_weight = None
+        best_f1 = -1.0
+        best_precision = 0.0
+        best_recall = 0.0
+        best_threshold = None
+
+        weight_results = []
+
+        weights = np.arange(
+            0.0,
+            1.0 + self.weight_step / 2.0,
+            self.weight_step,
+        )
+
+        for isolation_weight in weights:
+
+            isolation_weight = float(
+                min(
+                    max(
+                        isolation_weight,
+                        0.0,
+                    ),
+                    1.0,
+                )
+            )
+
+            autoencoder_weight = (
+                1.0 - isolation_weight
+            )
+
+            fused_scores = (
+                isolation_weight
+                * isolation_scores
+                +
+                autoencoder_weight
+                * autoencoder_scores
+            )
+
+            (
+                threshold,
+                current_f1,
+                current_precision,
+                current_recall,
+            ) = self._find_best_threshold(
+                fused_scores,
+                validation_labels,
+            )
+
+            weight_results.append(
+                {
+                    "isolation_weight":
+                        isolation_weight,
+
+                    "autoencoder_weight":
+                        autoencoder_weight,
+
+                    "validation_f1":
+                        current_f1,
+
+                    "validation_precision":
+                        current_precision,
+
+                    "validation_recall":
+                        current_recall,
+
+                    "threshold":
+                        threshold,
+                }
+            )
+
+            # Primary optimization criterion:
+            # validation F1.
+            if current_f1 > best_f1:
+
+                best_f1 = current_f1
+
+                best_weight = (
+                    isolation_weight
+                )
+
+                best_precision = (
+                    current_precision
+                )
+
+                best_recall = (
+                    current_recall
+                )
+
+                best_threshold = (
+                    threshold
+                )
+
+        if best_weight is None:
+            raise RuntimeError(
+                "Fusion weight optimization failed."
+            )
+
+        self.isolation_weight = (
+            float(best_weight)
+        )
+
+        self.autoencoder_weight = (
+            float(1.0 - best_weight)
+        )
+
+        self.threshold = (
+            float(best_threshold)
+        )
+
+        self.best_validation_f1 = (
+            float(best_f1)
+        )
+
+        self.best_validation_precision = (
+            float(best_precision)
+        )
+
+        self.best_validation_recall = (
+            float(best_recall)
+        )
+
+        results_df = pd.DataFrame(
+            weight_results
+        )
+
+        output_path = Path(
+            "output/tables/fusion/"
+            "weight_search.csv"
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        results_df.to_csv(
+            output_path,
+            index=False,
+        )
+
+        print(
+            "\n✓ Optimal fusion weights selected."
+        )
+
+        print(
+            f"\nSelected Isolation Forest Weight : "
+            f"{self.isolation_weight:.2f}"
+        )
+
+        print(
+            f"Selected Autoencoder Weight      : "
+            f"{self.autoencoder_weight:.2f}"
+        )
+
+        print(
+            f"Validation F1                    : "
+            f"{self.best_validation_f1:.4f}"
+        )
+
+        print(
+            f"Validation Precision             : "
+            f"{self.best_validation_precision:.4f}"
+        )
+
+        print(
+            f"Validation Recall                : "
+            f"{self.best_validation_recall:.4f}"
+        )
+
+        print(
+            f"Validation Threshold             : "
+            f"{self.threshold:.8f}"
+        )
+
+        print(
+            f"\n✓ Weight search saved:"
+            f"\n  {output_path}"
+        )
+
+        return {
+            "isolation_weight":
+                self.isolation_weight,
+
+            "autoencoder_weight":
+                self.autoencoder_weight,
+
+            "threshold":
+                self.threshold,
+
+            "validation_f1":
+                self.best_validation_f1,
+
+            "validation_precision":
+                self.best_validation_precision,
+
+            "validation_recall":
+                self.best_validation_recall,
+        }
+
+    # ======================================================
+    # INTERNAL THRESHOLD SEARCH
+    # ======================================================
+
+    @staticmethod
+    def _find_best_threshold(
+        scores,
+        labels,
+    ):
+        """
+        Find threshold maximizing F1.
+
+        Used exclusively on validation data.
+        """
+
+        scores = np.asarray(
+            scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        labels = np.asarray(
+            labels,
+            dtype=int,
+        ).reshape(-1)
+
+        unique_scores = np.unique(
+            scores
+        )
+
+        if len(unique_scores) == 0:
+            raise ValueError(
+                "Cannot select threshold from empty scores."
+            )
+
+        if len(unique_scores) > 2000:
+
+            thresholds = np.percentile(
+                scores,
+                np.linspace(
+                    0.0,
+                    100.0,
+                    2001,
+                ),
+            )
+
+            thresholds = np.unique(
+                thresholds
+            )
+
+        else:
+
+            thresholds = unique_scores
+
+        best_threshold = None
+        best_f1 = -1.0
+        best_precision = 0.0
+        best_recall = 0.0
+
+        for threshold in thresholds:
+
+            predictions = (
+                scores >= threshold
+            ).astype(int)
+
+            current_f1 = f1_score(
+                labels,
+                predictions,
+                zero_division=0,
+            )
+
+            if current_f1 > best_f1:
+
+                best_f1 = (
+                    current_f1
+                )
+
+                best_threshold = (
+                    float(threshold)
+                )
+
+                best_precision = (
+                    precision_score(
+                        labels,
+                        predictions,
+                        zero_division=0,
+                    )
+                )
+
+                best_recall = (
+                    recall_score(
+                        labels,
+                        predictions,
+                        zero_division=0,
+                    )
+                )
+
+        return (
+            best_threshold,
+            best_f1,
+            best_precision,
+            best_recall,
+        )
+
+    # ======================================================
+    # THRESHOLD SELECTION
+    # ======================================================
+
+    def select_threshold(
+        self,
+        fused_validation_scores,
+        validation_labels,
+    ):
+        """
+        Select threshold using validation F1.
+
+        The test set is NOT used.
+        """
+
+        (
+            best_threshold,
+            best_f1,
+            best_precision,
+            best_recall,
+        ) = self._find_best_threshold(
+            fused_validation_scores,
+            validation_labels,
+        )
+
+        self.threshold = (
+            float(best_threshold)
+        )
+
+        self.best_validation_f1 = (
+            float(best_f1)
+        )
+
+        self.best_validation_precision = (
+            float(best_precision)
+        )
+
+        self.best_validation_recall = (
+            float(best_recall)
+        )
+
+        print("\n" + "=" * 70)
+        print("FUSION THRESHOLD SELECTION")
+        print("=" * 70)
+
+        print(
+            f"Selected Threshold : "
+            f"{self.threshold:.8f}"
+        )
+
+        print(
+            f"Validation F1      : "
+            f"{best_f1:.4f}"
+        )
+
+        print(
+            f"Validation Precision: "
+            f"{best_precision:.4f}"
+        )
+
+        print(
+            f"Validation Recall   : "
+            f"{best_recall:.4f}"
+        )
+
+        return self.threshold
+
+    # ======================================================
+    # PREDICTION
+    # ======================================================
+
+    def predict(
+        self,
+        fused_scores,
+    ):
+        """
+        Convert fused anomaly scores into binary predictions.
+        """
+
+        if self.threshold is None:
+            raise RuntimeError(
+                "Threshold has not been selected."
+            )
+
+        scores = np.asarray(
+            fused_scores,
+            dtype=np.float64,
+        )
+
+        return (
+            scores >= self.threshold
+        ).astype(int)
+
+    # ======================================================
+    # EVALUATION
+    # ======================================================
+
+    def evaluate(
+        self,
+        labels,
+        predictions,
+        scores,
+        split_name,
+    ):
+        """
+        Evaluate detector performance.
+        """
+
+        labels = np.asarray(
+            labels,
+            dtype=int,
+        )
+
+        predictions = np.asarray(
+            predictions,
+            dtype=int,
+        )
+
+        scores = np.asarray(
+            scores,
+            dtype=np.float64,
+        )
+
+        accuracy = accuracy_score(
+            labels,
+            predictions,
+        )
+
+        precision = precision_score(
+            labels,
+            predictions,
+            zero_division=0,
+        )
+
+        recall = recall_score(
+            labels,
+            predictions,
+            zero_division=0,
+        )
+
+        f1 = f1_score(
+            labels,
+            predictions,
+            zero_division=0,
+        )
+
+        try:
+
+            roc_auc = roc_auc_score(
+                labels,
+                scores,
+            )
+
+        except ValueError:
+
+            roc_auc = np.nan
+
+        cm = confusion_matrix(
+            labels,
+            predictions,
+        )
+
+        print("\n" + "-" * 70)
+        print(
+            f"PROPOSED FUSION - "
+            f"{split_name.upper()}"
+        )
+        print("-" * 70)
+
+        print(
+            f"Accuracy  : {accuracy:.4f}"
+        )
+
+        print(
+            f"Precision : {precision:.4f}"
+        )
+
+        print(
+            f"Recall    : {recall:.4f}"
+        )
+
+        print(
+            f"F1 Score  : {f1:.4f}"
+        )
+
+        print(
+            f"ROC-AUC   : {roc_auc:.4f}"
+        )
+
+        print(
+            "\nConfusion Matrix:"
+        )
+
+        print(cm)
+
+        results = {
+            "model":
+                "Proposed Score Fusion",
+
+            "split":
+                split_name,
+
+            "accuracy":
+                accuracy,
+
+            "precision":
+                precision,
+
+            "recall":
+                recall,
+
+            "f1_score":
+                f1,
+
+            "roc_auc":
+                roc_auc,
+
+            "threshold":
+                self.threshold,
+
+            "samples":
+                len(labels),
+
+            "actual_anomalies":
+                int(np.sum(labels == 1)),
+
+            "predicted_anomalies":
+                int(np.sum(predictions == 1)),
+
+            "isolation_weight":
+                self.isolation_weight,
+
+            "autoencoder_weight":
+                self.autoencoder_weight,
+
+            "calibration_low_percentile":
+                self.calibration_low,
+
+            "calibration_high_percentile":
+                self.calibration_high,
+        }
+
+        return results
+
+    # ======================================================
+    # SAVE SCORES
+    # ======================================================
+
+    @staticmethod
+    def save_scores(
+        window_ids,
+        labels,
+        isolation_scores,
+        autoencoder_errors,
+        isolation_normalized,
+        autoencoder_normalized,
+        fused_scores,
+        predictions,
+        output_path,
+    ):
+        """
+        Save all fusion-related scores for reproducibility.
+        """
+
+        output_path = Path(
+            output_path
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        data = pd.DataFrame(
+            {
+                "window_id":
+                    window_ids,
+
+                "actual_label":
+                    labels,
+
+                "isolation_forest_score":
+                    isolation_scores,
+
+                "autoencoder_error":
+                    autoencoder_errors,
+
+                "isolation_normalized":
+                    isolation_normalized,
+
+                "autoencoder_normalized":
+                    autoencoder_normalized,
+
+                "fused_score":
+                    fused_scores,
+
+                "fusion_prediction":
+                    predictions,
+            }
+        )
+
+        data.to_csv(
+            output_path,
+            index=False,
+        )
+
+        print(
+            f"\n✓ Fusion scores saved:"
+            f"\n  {output_path}"
+        )
+
+    # ======================================================
+    # SAVE RESULTS
+    # ======================================================
+
+    @staticmethod
+    def save_results(
+        results,
+        output_path,
+    ):
+        """
+        Save evaluation results.
+        """
+
+        output_path = Path(
+            output_path
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        pd.DataFrame(
+            [results]
+        ).to_csv(
+            output_path,
+            index=False,
+        )
+
+        print(
+            f"\n✓ Fusion results saved:"
+            f"\n  {output_path}"
+        )
+
+    # ======================================================
+    # CONFUSION MATRIX
+    # ======================================================
+
+    @staticmethod
+    def plot_confusion_matrix(
+        labels,
+        predictions,
+        output_path,
+        title="Proposed Fusion - Confusion Matrix",
+    ):
+        """
+        Save confusion matrix figure.
+        """
+
+        cm = confusion_matrix(
+            labels,
+            predictions,
+        )
+
+        plt.figure(
+            figsize=(7, 6)
+        )
+
+        plt.imshow(
+            cm,
+            interpolation="nearest",
+        )
+
+        plt.title(
+            title
+        )
+
+        plt.colorbar()
+
+        tick_marks = np.arange(
+            2
+        )
+
+        plt.xticks(
+            tick_marks,
+            [
+                "Normal",
+                "Fault",
+            ],
+        )
+
+        plt.yticks(
+            tick_marks,
+            [
+                "Normal",
+                "Fault",
+            ],
+        )
+
+        for i in range(
+            cm.shape[0]
+        ):
+
+            for j in range(
+                cm.shape[1]
+            ):
+
+                plt.text(
+                    j,
+                    i,
+                    str(cm[i, j]),
+                    horizontalalignment="center",
+                    verticalalignment="center",
+                )
+
+        plt.xlabel(
+            "Predicted Label"
+        )
+
+        plt.ylabel(
+            "Actual Label"
+        )
+
+        plt.tight_layout()
+
+        output_path = Path(
+            output_path
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        plt.savefig(
+            output_path,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+        print(
+            f"✓ Fusion confusion matrix saved:"
+            f"\n  {output_path}"
+        )
+
+    # ======================================================
+    # ROC CURVE
+    # ======================================================
+
+    @staticmethod
+    def plot_roc_curve(
+        labels,
+        scores,
+        output_path,
+        title="Proposed Fusion - ROC Curve",
+    ):
+        """
+        Save ROC curve.
+        """
+
+        fpr, tpr, _ = roc_curve(
+            labels,
+            scores,
+        )
+
+        auc = roc_auc_score(
+            labels,
+            scores,
+        )
+
+        plt.figure(
+            figsize=(8, 6)
+        )
+
+        plt.plot(
+            fpr,
+            tpr,
+            linewidth=2,
+            label=(
+                f"Fusion ROC-AUC = "
+                f"{auc:.4f}"
+            ),
+        )
+
+        plt.plot(
+            [0, 1],
+            [0, 1],
+            linestyle="--",
+            linewidth=1.5,
+        )
+
+        plt.xlabel(
+            "False Positive Rate"
+        )
+
+        plt.ylabel(
+            "True Positive Rate"
+        )
+
+        plt.title(
+            title
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_path = Path(
+            output_path
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        plt.savefig(
+            output_path,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+        print(
+            f"✓ Fusion ROC curve saved:"
+            f"\n  {output_path}"
+        )
+
+    # ======================================================
+    # SCORE DISTRIBUTION
+    # ======================================================
+
+    @staticmethod
+    def plot_score_distribution(
+        scores,
+        labels,
+        threshold,
+        output_path,
+        title="Proposed Fusion Score Distribution",
+    ):
+        """
+        Save normal/fault fusion-score distribution.
+        """
+
+        scores = np.asarray(
+            scores
+        )
+
+        labels = np.asarray(
+            labels
+        )
+
+        normal_scores = scores[
+            labels == 0
+        ]
+
+        fault_scores = scores[
+            labels == 1
+        ]
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        plt.hist(
+            normal_scores,
+            bins=50,
+            alpha=0.65,
+            label="Normal",
+        )
+
+        plt.hist(
+            fault_scores,
+            bins=50,
+            alpha=0.65,
+            label="Fault",
+        )
+
+        plt.axvline(
+            threshold,
+            linestyle="--",
+            linewidth=2,
+            label=(
+                f"Threshold = "
+                f"{threshold:.4f}"
+            ),
+        )
+
+        plt.xlabel(
+            "Fusion Anomaly Score"
+        )
+
+        plt.ylabel(
+            "Number of Windows"
+        )
+
+        plt.title(
+            title
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_path = Path(
+            output_path
+        )
+
+        output_path.parent.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        plt.savefig(
+            output_path,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+        print(
+            f"✓ Fusion score distribution saved:"
+            f"\n  {output_path}"
+        )
+
+    # ======================================================
+    # INFERENCE PERFORMANCE
+    # ======================================================
+
+    def measure_inference_time(
+        self,
+        isolation_scores,
+        autoencoder_errors,
+    ):
+        """
+        Measure inference overhead of the fusion layer.
+
+        This does NOT include:
+            - Isolation Forest inference
+            - Autoencoder inference
+            - Wavelet extraction
+            - preprocessing
+            - Kalman filtering
+            - LSTM inference
+        """
+
+        isolation_scores = np.asarray(
+            isolation_scores,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        autoencoder_errors = np.asarray(
+            autoencoder_errors,
+            dtype=np.float64,
+        ).reshape(-1)
+
+        start_time = (
+            time.perf_counter()
+        )
+
+        (
+            isolation_normalized,
+            autoencoder_normalized,
+        ) = self.transform_scores(
+            isolation_scores,
+            autoencoder_errors,
+        )
+
+        fused_scores = (
+            self.fuse_scores(
+                isolation_normalized,
+                autoencoder_normalized,
+            )
+        )
+
+        predictions = (
+            self.predict(
+                fused_scores
+            )
+        )
+
+        elapsed = (
+            time.perf_counter()
+            - start_time
+        )
+
+        samples = len(
+            isolation_scores
+        )
+
+        milliseconds_per_window = (
+            elapsed
+            / samples
+            * 1000
+        )
+
+        print("\n" + "=" * 70)
+        print(
+            "PROPOSED FUSION INFERENCE PERFORMANCE"
+        )
+        print("=" * 70)
+
+        print(
+            f"Total Samples       : "
+            f"{samples}"
+        )
+
+        print(
+            f"Total Inference Time: "
+            f"{elapsed:.6f} seconds"
+        )
+
+        print(
+            f"Time per Window     : "
+            f"{milliseconds_per_window:.6f} ms"
+        )
+
+        return {
+            "total_inference_time_seconds":
+                elapsed,
+
+            "milliseconds_per_window":
+                milliseconds_per_window,
+
+            "predictions":
+                predictions,
+        }
+
+
+========================================
+FILE: src\models\lstm_predictor.py
+========================================
+
+"""
+LSTM-Based Remaining Useful Life (RUL) Predictor
+
+Input:
+    Sequential sensor windows
+    Shape: (samples, timesteps, features)
+
+Output:
+    Continuous RUL prediction
+
+Evaluation:
+    MAE
+    RMSE
+    R2
+    Training/validation loss
+    Predicted vs actual RUL
+    RUL error distribution
+    Inference time
+"""
+
+import time
+
+import numpy as np
+import pandas as pd
+import matplotlib.pyplot as plt
+
+from sklearn.metrics import (
+    mean_absolute_error,
+    mean_squared_error,
+    r2_score,
+)
+
+from tensorflow.keras.models import Sequential
+from tensorflow.keras.layers import (
+    Input,
+    LSTM,
+    Dense,
+    Dropout,
+)
+from tensorflow.keras.callbacks import EarlyStopping
+from tensorflow.keras.optimizers import Adam
+
+from configs.config import (
+    MODELS_DIR,
+    FIGURES_DIR,
+    TABLES_DIR,
+)
+
+
+class LSTMPredictor:
+
+    def __init__(
+        self,
+        timesteps,
+        features,
+        lstm_units=64,
+        learning_rate=0.001,
+        batch_size=128,
+        epochs=50,
+        dropout=0.2,
+    ):
+
+        self.timesteps = timesteps
+        self.features = features
+        self.lstm_units = lstm_units
+        self.learning_rate = learning_rate
+        self.batch_size = batch_size
+        self.epochs = epochs
+        self.dropout = dropout
+
+        self.model = None
+
+    # ======================================================
+    # BUILD MODEL
+    # ======================================================
+
+    def build_model(self):
+
+        self.model = Sequential(
+            [
+                Input(
+                    shape=(
+                        self.timesteps,
+                        self.features,
+                    )
+                ),
+
+                LSTM(
+                    self.lstm_units,
+                    return_sequences=True,
+                    name="lstm_1",
+                ),
+
+                Dropout(
+                    self.dropout,
+                    name="dropout_1",
+                ),
+
+                LSTM(
+                    self.lstm_units // 2,
+                    return_sequences=False,
+                    name="lstm_2",
+                ),
+
+                Dropout(
+                    self.dropout,
+                    name="dropout_2",
+                ),
+
+                Dense(
+                    32,
+                    activation="relu",
+                    name="dense_1",
+                ),
+
+                Dense(
+                    1,
+                    activation="linear",
+                    name="rul_output",
+                ),
+            ],
+            name="lstm_rul_predictor",
+        )
+
+        optimizer = Adam(
+            learning_rate=self.learning_rate
+        )
+
+        self.model.compile(
+            optimizer=optimizer,
+            loss="mse",
+            metrics=["mae"],
+        )
+
+        print("\n" + "=" * 70)
+        print("LSTM RUL PREDICTOR ARCHITECTURE")
+        print("=" * 70)
+
+        self.model.summary()
+
+        return self.model
+
+    # ======================================================
+    # TRAIN
+    # ======================================================
+
+    def fit(
+        self,
+        X_train,
+        y_train,
+        X_validation,
+        y_validation,
+    ):
+
+        if self.model is None:
+            self.build_model()
+
+        print("\n" + "=" * 70)
+        print("LSTM RUL PREDICTOR TRAINING")
+        print("=" * 70)
+
+        print(
+            f"Training Samples   : {len(X_train)}"
+        )
+
+        print(
+            f"Validation Samples : {len(X_validation)}"
+        )
+
+        print(
+            f"Input Timesteps    : {self.timesteps}"
+        )
+
+        print(
+            f"Sensor Features    : {self.features}"
+        )
+
+        print(
+            f"LSTM Units         : {self.lstm_units}"
+        )
+
+        print(
+            f"Learning Rate      : {self.learning_rate}"
+        )
+
+        print(
+            f"Batch Size         : {self.batch_size}"
+        )
+
+        print(
+            f"Maximum Epochs     : {self.epochs}"
+        )
+
+        early_stopping = EarlyStopping(
+            monitor="val_loss",
+            patience=8,
+            restore_best_weights=True,
+            verbose=1,
+        )
+
+        start_time = time.perf_counter()
+
+        history = self.model.fit(
+            X_train,
+            y_train,
+            validation_data=(
+                X_validation,
+                y_validation,
+            ),
+            epochs=self.epochs,
+            batch_size=self.batch_size,
+            shuffle=True,
+            callbacks=[
+                early_stopping
+            ],
+            verbose=1,
+        )
+
+        training_time = (
+            time.perf_counter()
+            - start_time
+        )
+
+        print(
+            f"\nTraining Time : "
+            f"{training_time:.4f} seconds"
+        )
+
+        return history, training_time
+
+    # ======================================================
+    # PREDICTION
+    # ======================================================
+
+    def predict(
+        self,
+        X,
+    ):
+
+        predictions = self.model.predict(
+            X,
+            batch_size=self.batch_size,
+            verbose=0,
+        )
+
+        return predictions.reshape(-1)
+
+    # ======================================================
+    # EVALUATION
+    # ======================================================
+
+    def evaluate(
+        self,
+        y_true,
+        y_pred,
+        split_name,
+    ):
+
+        mae = mean_absolute_error(
+            y_true,
+            y_pred,
+        )
+
+        rmse = np.sqrt(
+            mean_squared_error(
+                y_true,
+                y_pred,
+            )
+        )
+
+        r2 = r2_score(
+            y_true,
+            y_pred,
+        )
+
+        errors = (
+            y_pred - y_true
+        )
+
+        mean_error = np.mean(
+            errors
+        )
+
+        std_error = np.std(
+            errors
+        )
+
+        results = {
+            "model": "LSTM RUL Predictor",
+            "split": split_name,
+            "mae": mae,
+            "rmse": rmse,
+            "r2": r2,
+            "mean_error": mean_error,
+            "std_error": std_error,
+            "samples": len(y_true),
+        }
+
+        print("\n" + "-" * 70)
+
+        print(
+            f"LSTM RUL PREDICTION - "
+            f"{split_name.upper()}"
+        )
+
+        print("-" * 70)
+
+        print(
+            f"MAE  : {mae:.4f}"
+        )
+
+        print(
+            f"RMSE : {rmse:.4f}"
+        )
+
+        print(
+            f"R²   : {r2:.4f}"
+        )
+
+        print(
+            f"Mean Error : {mean_error:.4f}"
+        )
+
+        print(
+            f"Std Error  : {std_error:.4f}"
+        )
+
+        return results
+
+    # ======================================================
+    # SAVE MODEL
+    # ======================================================
+
+    def save_model(self):
+
+        output_dir = (
+            MODELS_DIR
+            / "lstm_predictor"
+        )
+
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        model_path = (
+            output_dir
+            / "lstm_rul_predictor.keras"
+        )
+
+        self.model.save(
+            model_path
+        )
+
+        print(
+            f"\n✓ LSTM RUL Predictor saved:"
+            f"\n  {model_path}"
+        )
+
+    # ======================================================
+    # SAVE RESULTS
+    # ======================================================
+
+    @staticmethod
+    def save_results(
+        results,
+    ):
+
+        output_dir = (
+            TABLES_DIR
+            / "lstm_predictor"
+        )
+
+        output_dir.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        output_file = (
+            output_dir
+            / "results.csv"
+        )
+
+        new_results = pd.DataFrame(
+            [results]
+        )
+
+        if output_file.exists():
+
+            old_results = pd.read_csv(
+                output_file
+            )
+
+            new_results = pd.concat(
+                [
+                    old_results,
+                    new_results,
+                ],
+                ignore_index=True,
+            )
+
+        new_results.to_csv(
+            output_file,
+            index=False,
+        )
+
+        print(
+            f"\n✓ Results saved:"
+            f"\n  {output_file}"
+        )
+
+    # ======================================================
+    # TRAINING HISTORY PLOT
+    # ======================================================
+
+    @staticmethod
+    def plot_training_history(
+        history,
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        plt.plot(
+            history.history["loss"],
+            label="Training Loss",
+        )
+
+        plt.plot(
+            history.history["val_loss"],
+            label="Validation Loss",
+        )
+
+        plt.xlabel(
+            "Epoch"
+        )
+
+        plt.ylabel(
+            "MSE Loss"
+        )
+
+        plt.title(
+            "LSTM RUL Predictor Training History"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / "lstm_rul_training_history.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+    # ======================================================
+    # PREDICTED VS ACTUAL RUL
+    # ======================================================
+
+    @staticmethod
+    def plot_predictions(
+        y_true,
+        y_pred,
+        split_name,
+        max_samples=500,
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        sample_count = min(
+            len(y_true),
+            max_samples,
+        )
+
+        x = np.arange(
+            sample_count
+        )
+
+        plt.figure(
+            figsize=(12, 6)
+        )
+
+        plt.plot(
+            x,
+            y_true[:sample_count],
+            label="Actual RUL",
+            linewidth=2,
+        )
+
+        plt.plot(
+            x,
+            y_pred[:sample_count],
+            label="Predicted RUL",
+            linewidth=1.5,
+        )
+
+        plt.xlabel(
+            "Test Window"
+        )
+
+        plt.ylabel(
+            "Remaining Useful Life"
+        )
+
+        plt.title(
+            f"LSTM RUL Prediction - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.legend()
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"lstm_rul_prediction_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+    # ======================================================
+    # ERROR DISTRIBUTION
+    # ======================================================
+
+    @staticmethod
+    def plot_error_distribution(
+        y_true,
+        y_pred,
+        split_name,
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        errors = (
+            y_pred - y_true
+        )
+
+        plt.figure(
+            figsize=(9, 6)
+        )
+
+        plt.hist(
+            errors,
+            bins=50,
+            alpha=0.75,
+        )
+
+        plt.axvline(
+            0,
+            linestyle="--",
+            linewidth=2,
+        )
+
+        plt.xlabel(
+            "Prediction Error"
+        )
+
+        plt.ylabel(
+            "Number of Windows"
+        )
+
+        plt.title(
+            f"LSTM RUL Prediction Error "
+            f"Distribution - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"lstm_rul_error_distribution_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+    # ======================================================
+    # SCATTER: ACTUAL VS PREDICTED
+    # ======================================================
+
+    @staticmethod
+    def plot_actual_vs_predicted(
+        y_true,
+        y_pred,
+        split_name,
+    ):
+
+        FIGURES_DIR.mkdir(
+            parents=True,
+            exist_ok=True,
+        )
+
+        plt.figure(
+            figsize=(7, 7)
+        )
+
+        plt.scatter(
+            y_true,
+            y_pred,
+            alpha=0.35,
+            s=15,
+        )
+
+        minimum = min(
+            np.min(y_true),
+            np.min(y_pred),
+        )
+
+        maximum = max(
+            np.max(y_true),
+            np.max(y_pred),
+        )
+
+        plt.plot(
+            [minimum, maximum],
+            [minimum, maximum],
+            linestyle="--",
+            linewidth=2,
+        )
+
+        plt.xlabel(
+            "Actual RUL"
+        )
+
+        plt.ylabel(
+            "Predicted RUL"
+        )
+
+        plt.title(
+            f"Actual vs Predicted RUL - "
+            f"{split_name.capitalize()}"
+        )
+
+        plt.grid(
+            alpha=0.3
+        )
+
+        plt.tight_layout()
+
+        output_file = (
+            FIGURES_DIR
+            / f"lstm_rul_actual_vs_predicted_"
+              f"{split_name}.png"
+        )
+
+        plt.savefig(
+            output_file,
+            dpi=300,
+            bbox_inches="tight",
+        )
+
+        plt.close()
+
+    # ======================================================
+    # INFERENCE PERFORMANCE
+    # ======================================================
+
+    def measure_inference_time(
+        self,
+        X,
+    ):
+
+        start_time = time.perf_counter()
+
+        self.model.predict(
+            X,
+            batch_size=self.batch_size,
+            verbose=0,
+        )
+
+        elapsed = (
+            time.perf_counter()
+            - start_time
+        )
+
+        samples = len(X)
+
+        milliseconds_per_window = (
+            elapsed
+            / samples
+            * 1000
+        )
+
+        print("\n" + "-" * 70)
+
+        print(
+            "LSTM RUL PREDICTOR "
+            "INFERENCE PERFORMANCE"
+        )
+
+        print("-" * 70)
+
+        print(
+            f"Total Samples       : "
+            f"{samples}"
+        )
+
+        print(
+            f"Total Inference Time: "
+            f"{elapsed:.6f} seconds"
+        )
+
+        print(
+            f"Time per Window     : "
+            f"{milliseconds_per_window:.6f} ms"
+        )
+
+        return {
+            "total_inference_time_seconds":
+                elapsed,
+            "milliseconds_per_window":
+                milliseconds_per_window,
+        }
+
+
+========================================
+FILE: src\evaluation\metrics.py
+========================================
+
+
+
+========================================
+FILE: add_pi_export.py
+========================================
+
+from pathlib import Path
+
+p = Path("main.py")
+text = p.read_text(encoding="utf-8")
+
+marker = '    window_generator = WindowGenerator('
+export = '''    # Export the exact processed test dataframe for Raspberry Pi validation.
+    from pathlib import Path
+    pi_export = Path("output/tables/processed_test_df_for_pi.csv")
+    pi_export.parent.mkdir(parents=True, exist_ok=True)
+    test_df.to_csv(pi_export, index=False)
+    print(f"Pi validation export: {pi_export.resolve()} | shape={test_df.shape}")
+
+'''
+
+if "processed_test_df_for_pi.csv" not in text:
+    if marker not in text:
+        raise SystemExit("STOP: Could not locate window-generator insertion point.")
+    text = text.replace(marker, export + marker, 1)
+    p.write_text(text, encoding="utf-8")
+    print("Export step inserted into main.py.")
+else:
+    print("Export step already exists; no duplicate inserted.")
+
+
+
+========================================
+FILE: test_model_compat.py
+========================================
+
+
+import json
+import zipfile
+import tensorflow as tf
+from pathlib import Path
+from keras.initializers import GlorotUniform
+
+class CompatibleGlorotUniform(GlorotUniform):
+    def __init__(self, seed=None, input_axes=None, output_axes=None, **kwargs):
+        super().__init__(seed=seed, **kwargs)
+
+    @classmethod
+    def from_config(cls, config):
+        config = dict(config)
+        config.pop("input_axes", None)
+        config.pop("output_axes", None)
+        return cls(**config)
+
+models = [
+    "output/models/autoencoder/autoencoder.keras",
+    "output/models/lstm_predictor/lstm_rul_predictor.keras",
+]
+
+for filename in models:
+    print("\nLoading:", filename)
+    try:
+        model = tf.keras.models.load_model(
+            filename,
+            compile=False,
+            custom_objects={"GlorotUniform": CompatibleGlorotUniform},
+            safe_mode=True,
+        )
+        print("SUCCESS")
+        print("Input shape:", model.input_shape)
+        print("Output shape:", model.output_shape)
+    except Exception as e:
+        print("FAILED:", type(e).__name__, str(e)[:1000])
+
+
+
+========================================
+FILE: repair_model_config.py
+========================================
+
+
+import json
+import zipfile
+from pathlib import Path
+
+import tensorflow as tf
+
+source_dir = Path("output/models")
+repair_dir = source_dir / "compat_test"
+repair_dir.mkdir(parents=True, exist_ok=True)
+
+models = [
+    ("autoencoder/autoencoder.keras", "autoencoder_compat.keras"),
+    ("lstm_predictor/lstm_rul_predictor.keras", "lstm_compat.keras"),
+]
+
+def clean_config(obj):
+    if isinstance(obj, dict):
+        obj.pop("quantization_config", None)
+        obj.pop("input_axes", None)
+        obj.pop("output_axes", None)
+
+        for value in obj.values():
+            clean_config(value)
+
+    elif isinstance(obj, list):
+        for value in obj:
+            clean_config(value)
+
+for relative_path, output_name in models:
+    source = source_dir / relative_path
+    destination = repair_dir / output_name
+
+    print(f"\nPreparing copy: {source}")
+
+    with zipfile.ZipFile(source, "r") as zin:
+        with zipfile.ZipFile(destination, "w") as zout:
+            for item in zin.infolist():
+                data = zin.read(item.filename)
+
+                if item.filename == "config.json":
+                    config = json.loads(data)
+                    clean_config(config)
+                    data = json.dumps(config).encode("utf-8")
+
+                zout.writestr(item, data)
+
+    print("Testing:", destination)
+
+    try:
+        model = tf.keras.models.load_model(
+            destination,
+            compile=False,
+            safe_mode=True,
+        )
+        print("SUCCESS")
+        print("Input:", model.input_shape)
+        print("Output:", model.output_shape)
+
+    except Exception as exc:
+        print("FAILED:", type(exc).__name__, str(exc)[:2500])
+
+
+
+========================================
+FILE: requirements.txt
+========================================
+
+pandas 
+numpy 
+scikit-learn 
+matplotlib
+scipy
+PyWavelets
+joblib
+tensorflow
+pathlib

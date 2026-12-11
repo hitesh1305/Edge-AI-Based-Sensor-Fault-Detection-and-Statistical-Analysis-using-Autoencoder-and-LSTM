@@ -1,2 +1,2 @@
 model,split,accuracy,precision,recall,f1_score,roc_auc,threshold,samples,actual_anomalies,predicted_anomalies,isolation_weight,autoencoder_weight,calibration_low_percentile,calibration_high_percentile
-Proposed Score Fusion,test,0.8117154811715481,0.48184019370460046,0.8559139784946237,0.616576297443842,0.9141822193071374,0.17506297804948404,2629,465,826,0.5,0.5,1.0,99.0
+Proposed Score Fusion,test,0.8782807151007987,0.6283185840707964,0.7634408602150538,0.6893203883495146,0.933752708047622,0.24847150911944327,2629,465,565,0.5,0.5,1.0,99.0
